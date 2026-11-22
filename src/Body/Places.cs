@@ -196,7 +196,10 @@ internal sealed class Places : IPlaces
         {
             ref Touched leaf = ref CollectionsMarshal.GetValueRefOrAddDefault(_leaves, spread, out bool exists);
             if (!exists)
+            {
                 leaf.Items = [.. Leaf(map._root, spread)];
+                leaf.Count = leaf.Items.Length;
+            }
             return ref leaf;
         }
     }

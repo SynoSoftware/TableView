@@ -27,9 +27,61 @@ public class HierarchyTests
         internal string Name { get; } = name;
         internal IReadOnlyList<PlainNode> Children { get; set; } = [];
         internal bool IsExpanded { get; set; } = true;
+        internal bool HasUnrealizedChildren { get; set; }
 
         public override string ToString() => Name;
     }
+
+    // A folder tree opens a folder whose children are not read yet, reads them, and names the
+    // folder to RefreshView. A large folder, such as Windows' WinSxS, must show every child.
+    [TestMethod]
+    [DataRow(4)]
+    [DataRow(25_662)]
+    public Task OpenedFolderShowsTheChildrenItReadsLater(int count) =>
+        TestHost.RunAsync(async () =>
+        {
+            PlainNode before = new("a"),
+                folder = new("m") { IsExpanded = false, HasUnrealizedChildren = true },
+                after = new("z");
+            PlainNode drive = new("drive") { Children = [before, folder, after] };
+            Column name = TestData.Column("name");
+            Table table = TestData.Table(name);
+            table
+                .Schema<PlainNode>()
+                .Key(row => row.Name)
+                .Hierarchy(
+                    name,
+                    row => row.Children,
+                    row => row.IsExpanded,
+                    (row, value) => row.IsExpanded = value,
+                    row => row.HasUnrealizedChildren
+                );
+            table.ItemsSource = new[] { drive };
+            await TableHarness.LoadAsync(table);
+            table.UpdateLayout();
+            var list = Proof.Descendant<ListView>(table)!;
+            var peer = FrameworkElementAutomationPeer.CreatePeerForElement(list);
+            var branch = (IExpandCollapseProvider)
+                peer.GetChildren()
+                    .Single(row => row.GetName() == "m")
+                    .GetPattern(PatternInterface.ExpandCollapse);
+            branch.Expand();
+            await table.ViewReady;
+            Assert.IsTrue(folder.IsExpanded);
+
+            folder.Children = [.. Enumerable.Range(0, count).Select(i => new PlainNode($"m\\{i:D5}"))];
+            folder.HasUnrealizedChildren = false;
+            table.RefreshView(new object[] { folder });
+            await table.ViewReady;
+            // The list learns the rows past its cache over the next frames.
+            await TableHarness.WaitUntilAsync(
+                () => ((IList)list.ItemsSource).Count == 4 + count,
+                "every child to reach the list"
+            );
+            string[] names = Names(table);
+            CollectionAssert.AreEqual(new[] { "drive", "a", "m", "m\\00000" }, names[..4]);
+            Assert.AreEqual("z", names[^1]);
+        });
 
     [TestMethod]
     public Task NamedRefreshReadsANewPlainChildList() =>
