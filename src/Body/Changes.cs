@@ -589,6 +589,17 @@ internal sealed class Changes
             }
         }
 
+        return Longest(target);
+    }
+
+    /// <summary>
+    /// Which entries form a longest run whose <paramref name="target"/> values increase. An entry
+    /// whose target is negative takes no part.
+    /// </summary>
+    internal static bool[] Longest(ReadOnlySpan<int> target)
+    {
+        int count = target.Length;
+
         // Patience sorting. runEnd[k] is the row ending the increasing run of length k + 1 whose
         // last target is smallest; before[row] is the row that precedes it in its run.
         int[] runEnd = new int[count];

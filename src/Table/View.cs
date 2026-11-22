@@ -359,6 +359,11 @@ public sealed partial class Table
             return -1;
         }
 
+        if (_hierarchy is not null)
+        {
+            return _hierarchy.Tree.IndexOf(item);
+        }
+
         if (_slots is not null && !_reconcilingView)
         {
             return _slots.IndexOf(item);
@@ -400,11 +405,20 @@ public sealed partial class Table
     /// Only those rows' sort keys are read again, so the work follows the rows named. The table
     /// keeps the names until the rows take their sorted places, so a refresh the host skips
     /// loses none. A row the source does not have is ignored. An <see cref="ItemsSource"/> set
-    /// in the same turn reaches the view in the same update.
+    /// in the same turn reaches the view in the same update. In a hierarchy the named rows'
+    /// expansion and children are read again too, so a host that gives a row a new child
+    /// collection names the row here.
     /// </summary>
     public void RefreshView(IEnumerable<object> changed)
     {
         ArgumentNullException.ThrowIfNull(changed);
+        if (_hierarchy is not null)
+        {
+            NameRows(changed);
+            RebuildView();
+            return;
+        }
+
         _refreshed = true;
         if (!_allChanged)
         {
@@ -449,17 +463,24 @@ public sealed partial class Table
 
     /// <summary>
     /// After the first Loaded, completes when the latest requested source and sort have reached
-    /// the displayed view. Native layout may still be pending.
+    /// the displayed view. Native layout may still be pending. A hierarchy that refuses a request
+    /// (hierarchy.md) faults it, even when a later request was shown, because the refused one
+    /// was not; a request made after the refusal gets a new task.
     /// </summary>
     public Task ViewReady => _viewReady?.Task ?? Task.CompletedTask;
 
     private void RebuildView(
         IReadOnlyList<object>? snapshot = null, bool sortChanged = false, Body.SortKeys? readKeys = null)
     {
+        if (_hierarchy is not null)
+        {
+            RebuildTree(snapshot, sortChanged);
+            return;
+        }
+
         if (snapshot is not null)
         {
             _source.Accept(snapshot);
-            _hierarchy?.Invalidate();
         }
         if (!_schemaCaptured)
             return;
@@ -604,22 +625,12 @@ public sealed partial class Table
     private Body.Projection.Input CaptureProjection()
     {
         var source = _source.Snapshot;
-        var hierarchy = _hierarchy is null ? null : CaptureHierarchy(source);
-        var previous = _hierarchy?.Captured;
         return new Body.Projection.Input(
             new Body.Projection.Rows
             {
                 Source = source,
                 Identity = _identity,
                 RowType = _rowType,
-                Hierarchy = hierarchy,
-                PreviousHierarchy = previous,
-                Expanded = hierarchy?.Nodes.Values.Where(node => _hierarchy!.IsExpanded(node.Item))
-                    .Select(node => node.Item).ToHashSet(ReferenceEqualityComparer.Instance)
-                    ?? Body.Projection.Rows.None,
-                Expandable = hierarchy?.Nodes.Values.Where(node => _hierarchy!.IsExpandable(node))
-                    .Select(node => node.Item).ToHashSet(ReferenceEqualityComparer.Instance)
-                    ?? Body.Projection.Rows.None,
             },
             new Body.Projection.Ordering
             {
@@ -628,7 +639,6 @@ public sealed partial class Table
                     ? read.Keys
                     : null,
                 Direction = _sortDirection,
-                Local = SortsLocally,
                 Reorders = Reorders,
                 Changed = _sortChangedPending,
                 Interval = UsesInterval ? _sortInterval : TimeSpan.Zero,
@@ -652,10 +662,10 @@ public sealed partial class Table
     private void ApplyProjection(Body.Projection.Prepared prepared, Body.Projection.Input input)
     {
         var settles = prepared.Settles;
-        // The rows read their held look, whether they can be acted on or dragged, and their
-        // hierarchy cells again only when the update may have changed one of them. Whether a row
-        // can be dragged follows the order's rows, which any update can change.
-        bool visuals = _refreshed || _hierarchy is not null || _order is not null
+        // The rows read their held look and whether they can be acted on or dragged again only
+        // when the update may have changed one of them. Whether a row can be dragged follows the
+        // order's rows, which any update can change.
+        bool visuals = _refreshed || _order is not null
             || (!ReferenceEquals(_held, prepared.Held) && !_held.SetEquals(prepared.Held));
         _refreshed = false;
         _held = prepared.Held;
@@ -665,13 +675,6 @@ public sealed partial class Table
         if (input.Holding.Caused)
         {
             _personChange = PersonChange.None;
-        }
-        if (prepared.StructureChanged)
-            _orderSettledAt = null;
-        if (_hierarchy is not null && input.Rows.Hierarchy is { } hierarchy)
-        {
-            _hierarchy.Accept(hierarchy);
-            _hierarchy.HasChildren = prepared.HasChildren;
         }
         if (prepared.SettleAfter is { } due)
             ScheduleSettle(due);
@@ -697,12 +700,6 @@ public sealed partial class Table
             && FocusManager.GetFocusedElement(XamlRoot) is ListViewItem focusedRow
                 ? RowItem(focusedRow)
                 : null;
-        var collapsing = CollapsingFocus();
-        if (collapsing.Item is not null)
-        {
-            focusedItem = collapsing.Item;
-            rowFocus = collapsing.State;
-        }
         // Remove keyboard focus before containers leave so native focus rescue cannot
         // carry a row's keyboard cue onto an unrelated control.
         if (rowFocus != FocusState.Unfocused)
@@ -760,8 +757,6 @@ public sealed partial class Table
             ? null
             : ResolveItem(focusedItem)
                 ?? CollapsedAncestor(focusedItem);
-        if (collapsing.Item is not null && rowFocus != FocusState.Unfocused)
-            ScrollIntoView(collapsing.Item);
         bool showedSelection = _publishedSelection.Items.Count != 0;
         ReconcileSelection(rowFocus, retained, visuals);
         if (prepared.Changes.IsDifferentList)

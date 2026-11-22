@@ -50,10 +50,12 @@ validation or per-item hierarchy callback. A cheap feature check at the relevant
 entry point is acceptable; passing every flat row through a tree representation
 is not, because it adds work proportional to a feature the host did not request.
 
-Keep the existing control and shared mechanics. Isolate the optional hierarchy
-work at those owners' entry points rather than duplicating the flat table or
-introducing a strategy framework. This preserves both ordinary call sites and
-one implementation of layout, selection, reconciliation and input arbitration.
+Keep the existing control and shared mechanics. The hierarchy has its own
+private view, `Body.Tree`, built on the preparation worker in place of the flat
+projection, because a flat projection of a tree is sized by every shown row and
+a hierarchy's update must be sized by what changed. Layout, selection,
+reconciliation and input arbitration stay one implementation for both, and a
+flat table never reaches the tree's code.
 
 ## Ownership and host API
 
@@ -154,31 +156,44 @@ table.RefreshView();
 supplied hierarchy, including collapsed descendants. Effective identities use
 the existing key selector, or object identity when none is configured, and are
 unique across the whole hierarchy rather than just among siblings. Reject null
-rows, null child enumerables and repeated identities before publishing the
-candidate snapshot. The same uniqueness rule rejects cycles and shared children;
-it needs no separate graph policy. This prevents a row from appearing under two
-parents or expansion from recursing forever.
+rows, null child enumerables, rows of another type, null keys and repeated
+identities before publishing the candidate snapshot. The same uniqueness rule
+rejects cycles and shared children; it needs no separate graph policy. This
+prevents a row from appearing under two parents or expansion from recursing
+forever. The table reads children on its preparation worker, so a rejected
+hierarchy faults `ViewReady` with an `InvalidOperationException` instead of
+throwing from the `ItemsSource` setter, and the rows shown before stay. Later
+updates apply as usual, and what the refused update asked for is tried again
+after each of them, so it appears once the host corrects the rows.
 
-Capture a coherent hierarchy on the UI dispatcher using the source contract's
-finite, stable enumeration rule. Observe notifying child collections as well
-as the root collection, including those below collapsed rows, so membership
-does not become stale while a folder is closed. Release subscriptions when
-their collections leave the captured hierarchy or the control unloads, using
-the existing source lifetime rules.
+The hierarchy is captured on the preparation worker, one group of children at
+a time, using the source contract's finite, stable enumeration rule. Each row's
+children are captured when the row first enters the hierarchy, including those
+below collapsed rows, so whether a row has children is known without asking the
+host again. The callbacks `children`, `isExpanded`, `hasUnrealizedChildren`
+and the sort keys therefore run on the worker, and must read state that the UI
+thread does not change while they run. `setExpanded` runs on the UI thread.
 
-A root or observed child collection notification recaptures that collection and
-captures newly reachable child sources before publishing a coherent hierarchy.
-Other captured collections retain their snapshots, so a child notification does
-not consume an unrelated one-shot enumerable again. On reload, recapture the
-notifying collections at every depth and retain non-notifying snapshots.
-For a plain collection, or replacement of a child collection without a
-collection notification, the host publishes a replacement root enumerable
-through `ItemsSource`, causing a fresh hierarchy capture. Assigning the same
-dependency-property value is not a refresh mechanism. Prefer stable notifying
-collections for a live hierarchy, as the Files model already supplies.
-`RefreshView()` reuses captured membership and re-evaluates expansion,
-interactivity and sort values. These two update paths retain the existing
-distinction between a source snapshot and its private view.
+A notifying child collection is the host's to change on the UI thread, so the
+UI thread copies it and observes it, also below collapsed rows, so membership
+does not become stale while a folder is closed. A notification copies that one
+collection again, and the worker captures the rows that are new in it. The
+collections of rows an update captures are copied before the update is shown,
+so the update shows every level at once, with each row's expand arrow, or is
+refused whole. Release
+subscriptions when their collections leave the captured hierarchy or the
+control unloads, using the existing source lifetime rules.
+
+A plain child collection is read on the worker and must not change once
+supplied. A host that has new children for a row gives the row a new
+collection and calls `RefreshView(rows)` with that row; the table reads that
+row's children and expansion again and nothing else. Publishing a replacement
+root enumerable through `ItemsSource` reads every captured group again, so it
+costs the whole captured hierarchy and suits a reload, not each change.
+Assigning the same dependency-property value is not a refresh mechanism.
+`RefreshView()` reuses captured membership and re-evaluates the expansion of
+the open rows, interactivity and sort values. These update paths retain the
+existing distinction between a source snapshot and its private view.
 
 The private view is a depth-first sequence: each row precedes its visible
 descendants. Roots have depth zero. A child is visible only when all its
@@ -223,7 +238,8 @@ this rule a folder whose contents are not loaded would look like a leaf.
   TreeView does. The host shows its own progress in the row's content if it
   wants any.
 - The children arrive the way all children do: the host adds them to the row's
-  notifying child collection, or publishes a replacement root enumerable. They
+  notifying child collection, or gives the row a new collection and calls
+  `RefreshView(rows)` with the row. They
   then appear under the open row in the active sort order. The host sets
   `hasUnrealizedChildren` to false when the load ends. If the load ends with no
   children, the row becomes a leaf. If the load fails and the flag stays true,
@@ -242,29 +258,46 @@ The existing [performance contract](tableview-contract.md#20-performance-require
 still applies. UI virtualization limits realized controls; it does not by itself
 bound source enumeration, sorting or allocations. Distinguish these costs:
 
-- Initial capture and a published structural change may inspect the supplied
-  hierarchy to establish membership, identity and subscriptions. This is source
-  work, not something repeated on scroll or a progress repaint.
-- Expansion, collapse and value-only `RefreshView()` use captured relationships.
-  They do not re-enumerate child sources, rebuild subscriptions or repeat
-  identity validation when membership has not changed. Recomputing the
-  visible sequence through the existing projection is allowed; a separate
-  incremental tree engine is not required to avoid that traversal.
-- Projection visits visible branches. Collapsed descendants need no expansion,
-  interactivity or sort callbacks until they can enter the view. Their membership
-  remains captured and observed, so deferring presentation work loses no source
-  changes and opening them uses current values.
-- Scrolling, pointer movement and column layout do no hierarchy-wide work.
-  Realized rows use captured depth and parent information; measuring or arranging
-  a cell does not walk its ancestors or instantiate descendant controls.
-- Display-only property changes update bound cells without reprojecting or
+An update's work is sized by what changed and by the rows on screen, never by
+every shown row, because a folder of 25,662 subfolders opened under a tree of
+a few hundred rows must cost its own rows once and nothing per later click.
+
+- **The private view is immutable and shared between threads.** Each group of
+  captured children is one array. The open rows of a group are a short sorted
+  list with the number of shown rows before each, so finding the row at a view
+  index, or the index of a row, walks one path from a root: O(depth × log e),
+  where e is the number of open rows in each group on the path. A map from each
+  row to its parent, its index and its children is a persistent hash trie, so a
+  change copies the few leaves it touches. A shown row costs no object of its
+  own; a captured row costs its slot in its group's array and one map entry,
+  about 48 bytes.
+- **The worker builds the next view** from the current one and a request that
+  names what changed: rows to read again, notifying collections the UI thread
+  copied, new roots, a new sort. A new group costs its own rows; opening or
+  closing a row costs the path to it plus the open rows inside it. The worker
+  also reports each change as a splice: an index, rows removed and rows
+  inserted.
+- **The UI thread applies a finished view.** It swaps the reference, raises
+  collection notices only for rows in the list's cache, and tells the list the
+  rest of the change in count in the slices the flat table already uses
+  between the person's input. Opening a folder of 25,662 rows on screen raises
+  notices for the rows in view, not for all of them.
+- **Sorting is per group and lazy.** A sort change marks every group stale;
+  a group is sorted when it is next shown, so collapsed groups cost nothing
+  until opened. A value-only refresh reads the named rows' keys and re-sorts
+  only their groups, after the `SortInterval` settle.
+- **Scrolling, pointer movement and column layout do no hierarchy-wide work.**
+  Realized rows read depth and parent from the view; measuring or arranging a
+  cell does not walk its ancestors or instantiate descendant controls.
+- **Display-only property changes** update bound cells without rebuilding or
   resorting. The extension adds no per-row timers, polling or forced layout to
   keep expansion synchronized; the existing explicit update model supplies it.
 
-These limits permit the straightforward visible-list projection while keeping
-hidden files out of recurring presentation work. Optimize further only for a
-measured failure, including the host's aggregate sort keys in that measurement;
-moving an expensive traversal into a host callback does not make it free.
+Two costs remain proportional to more than the change. Publishing new roots
+reads every captured group again on the worker, which is why a host names
+changed rows instead. A notifying child collection is copied on the UI thread
+when it changes, which costs that collection's rows; a host with very large
+groups supplies plain collections.
 
 ## Columns and first-cell geometry
 
@@ -518,6 +551,11 @@ acceptance gap, not a claim inferred from a successful build.
 
 ### Implementation evidence, 2026-10-06
 
+This evidence is for the first implementation, which captured the hierarchy on
+the UI thread and projected it through `Body.Projection`. The worker-built
+`Body.Tree` that replaced it (November 2026) has not been built, run or
+captured yet.
+
 The library, Files host and Project plan sample implement this extension. The
 Files host retains its existing wanted and priority model; toolbar, context,
 F2 and inline priority actions converge on `FileSelection.Change`. That method
@@ -533,7 +571,7 @@ The existing desktop test host adds four checks in
 | Check | Failure it protects against |
 | --- | --- |
 | Sibling sorting and collapse | Children separating from their parents, or hidden selected files remaining command targets. Existing flat tests have no parent relationships. |
-| Captured children and invalid hidden membership | Re-enumeration during expansion or accepting duplicate identities in a collapsed branch. Flat source tests do not traverse children. |
+| Captured children and invalid hidden membership | Re-enumeration during expansion, or accepting duplicate identities in a collapsed branch instead of faulting `ViewReady` and keeping the rows shown before. Flat source tests do not traverse children. |
 | Restored hierarchy layout | A saved layout hiding or moving the only hierarchy navigation column; flat layouts permit both actions. |
 | Row-reorder rejection | Hierarchical rows entering flat queue dragging when a host enables reordering; moving a child would break its parent relationship. |
 

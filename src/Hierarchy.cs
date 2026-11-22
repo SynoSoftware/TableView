@@ -3,6 +3,11 @@ using System.Collections.Specialized;
 
 namespace Syno.TableView;
 
+/// <summary>
+/// A hierarchy table's host callbacks, the rows it shows (<see cref="Tree"/>), and the notifying
+/// child collections it observes. The UI thread owns it; the preparation worker reads only the
+/// callbacks, which hierarchy.md requires to be pure reads.
+/// </summary>
 internal sealed class Hierarchy(
     Column column,
     Func<object, IEnumerable> children,
@@ -11,36 +16,40 @@ internal sealed class Hierarchy(
     Func<object, bool>? hasUnrealizedChildren
 )
 {
-    internal sealed record Node(
-        object Item,
-        object? Parent,
-        int Depth,
-        IReadOnlyList<object> Children
-    );
+    /// <summary>Each observed collection's row, so a notice names the row.</summary>
+    private readonly Dictionary<INotifyCollectionChanged, object> _observed = new(ReferenceEqualityComparer.Instance);
 
-    internal sealed record Snapshot(
-        IReadOnlyList<object> Roots,
-        Dictionary<object, Node> Nodes,
-        Dictionary<IEnumerable, IReadOnlyList<object>> Sources
-    );
+    /// <summary>Each row's observed collection, so a row that leaves or gets a new collection releases it.</summary>
+    private Dictionary<object, INotifyCollectionChanged> _sources = null!;
 
-    private readonly HashSet<IEnumerable> _invalid = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<INotifyCollectionChanged> _subscriptions = new(
-        ReferenceEqualityComparer.Instance
-    );
-    private bool _recapture;
     private bool _suspended;
 
     internal Column Column => column;
-    internal Snapshot? Captured { get; private set; }
-    internal bool NeedsCapture => _recapture || _invalid.Count > 0 || Captured is null;
-    internal event EventHandler? Changed;
+
+    /// <summary>The rows the table shows now, which the view reads.</summary>
+    internal Body.Tree Tree { get; set; } = null!;
+
+    /// <summary>Start with no rows, under the table's row identity.</summary>
+    internal void Start(ItemIdentity identity)
+    {
+        Tree = new Body.Tree(identity);
+        _sources = new(identity);
+    }
+
+    /// <summary>Some row's notifying children are observed.</summary>
+    internal bool Observes => _sources.Count > 0;
+
+    /// <summary>Raised on the UI thread with the row whose observed children changed.</summary>
+    internal event EventHandler<object>? ChildrenChanged;
+
+    internal IEnumerable ChildrenOf(object item) =>
+        children(item) ?? throw new InvalidOperationException("The children selector returned null.");
 
     internal bool IsExpanded(object item) => isExpanded(item);
 
     internal void SetExpanded(object item, bool value) => setExpanded(item, value);
 
-    internal Node? Find(object item) => Captured?.Nodes.GetValueOrDefault(item);
+    internal Body.Tree.Node? Find(object item) => Tree.Find(item);
 
     /// <summary>Whether any shown row is expandable, so the expander slot is reserved.</summary>
     internal bool HasChildren { get; set; }
@@ -49,114 +58,67 @@ internal sealed class Hierarchy(
     /// Whether the person can expand the row: it has children, or the host has some it has
     /// not supplied yet. Supplied children take precedence over the host's flag.
     /// </summary>
-    internal bool IsExpandable(Node node) =>
-        node.Children.Count > 0 || hasUnrealizedChildren?.Invoke(node.Item) == true;
+    internal bool IsExpandable(Body.Tree.Node node) =>
+        node.Children is not null || HasUnrealizedChildren(node.Item);
 
-    internal void Invalidate() => _recapture = true;
+    internal bool HasUnrealizedChildren(object item) => hasUnrealizedChildren?.Invoke(item) == true;
 
-    internal Snapshot Capture(IReadOnlyList<object> roots, ItemIdentity identity, Type? rowType)
+    /// <summary>
+    /// Follow a row's notifying children until <see cref="Release"/>. A row given a new
+    /// collection stops following the one before.
+    /// </summary>
+    internal void Observe(INotifyCollectionChanged source, object parent)
     {
-        Dictionary<object, Node> nodes = new(identity);
-        Dictionary<IEnumerable, IReadOnlyList<object>> sources = new(
-            ReferenceEqualityComparer.Instance
-        );
-        Stack<(object Item, object? Parent, int Depth)> pending = new();
-        for (int i = roots.Count - 1; i >= 0; i--)
-            pending.Push((roots[i], null, 0));
-        while (pending.TryPop(out var next))
+        if (_sources.TryGetValue(parent, out INotifyCollectionChanged? followed))
         {
-            if (rowType is not null && !rowType.IsInstanceOfType(next.Item))
-                throw new InvalidOperationException(
-                    $"The source contains a row outside {rowType}."
-                );
-            if (identity.KeyOf(next.Item) is null)
-                throw new InvalidOperationException("The schema key selector returned null.");
-            if (nodes.ContainsKey(next.Item))
-                throw new InvalidOperationException(
-                    "The hierarchy contains duplicate row identities or a cycle."
-                );
-            IEnumerable source =
-                children(next.Item)
-                ?? throw new InvalidOperationException("The children selector returned null.");
-            if (!sources.TryGetValue(source, out var items))
-            {
-                if (
-                    !_recapture
-                    && !_invalid.Contains(source)
-                    && Captured is not null
-                    && Captured.Sources.TryGetValue(source, out var cached)
-                )
-                {
-                    items = cached;
-                }
-                else
-                {
-                    List<object> captured = new();
-                    foreach (object? item in source)
-                    {
-                        if (item is null)
-                            throw new InvalidOperationException(
-                                "The hierarchy contains a null row."
-                            );
-                        captured.Add(item);
-                    }
-                    items = captured;
-                }
-                sources.Add(source, items);
-            }
-            nodes.Add(next.Item, new(next.Item, next.Parent, next.Depth, items));
-            for (int i = items.Count - 1; i >= 0; i--)
-                pending.Push((items[i], next.Item, next.Depth + 1));
+            if (ReferenceEquals(followed, source))
+                return;
+            Release(parent);
         }
-        return new(roots, nodes, sources);
+
+        _sources.Add(parent, source);
+        // One empty collection that a host gives many rows is followed once.
+        if (_observed.TryAdd(source, parent) && !_suspended)
+            source.CollectionChanged += OnChanged;
     }
 
-    internal void Accept(Snapshot snapshot)
+    /// <summary>Stop following the children of a row that left the hierarchy.</summary>
+    internal void Release(object row)
     {
-        Captured = snapshot;
-        _invalid.Clear();
-        _recapture = false;
-        Subscribe();
+        if (!_sources.Remove(row, out INotifyCollectionChanged? source)
+            || !_observed.TryGetValue(source, out object? parent)
+            || !_sources.Comparer.Equals(parent, row))
+            return;
+        _observed.Remove(source);
+        if (!_suspended)
+            source.CollectionChanged -= OnChanged;
     }
 
     internal void Suspend()
     {
+        if (_suspended)
+            return;
         _suspended = true;
-        foreach (var source in _subscriptions)
+        foreach (INotifyCollectionChanged source in _observed.Keys)
             source.CollectionChanged -= OnChanged;
-        _subscriptions.Clear();
     }
 
+    /// <summary>Follow the observed collections again and report each, since any may have changed meanwhile.</summary>
     internal void Resume()
     {
-        _suspended = false;
-        if (Captured is not null)
-            foreach (var source in Captured.Sources.Keys.OfType<INotifyCollectionChanged>())
-                _invalid.Add((IEnumerable)source);
-    }
-
-    private void Subscribe()
-    {
-        if (_suspended || Captured is null)
+        if (!_suspended)
             return;
-        var current = Captured
-            .Sources.Keys.OfType<INotifyCollectionChanged>()
-            .ToHashSet<INotifyCollectionChanged>(ReferenceEqualityComparer.Instance);
-        foreach (var source in _subscriptions.Where(source => !current.Contains(source)).ToArray())
+        _suspended = false;
+        foreach ((INotifyCollectionChanged source, object parent) in _observed.ToArray())
         {
-            source.CollectionChanged -= OnChanged;
-            _subscriptions.Remove(source);
+            source.CollectionChanged += OnChanged;
+            ChildrenChanged?.Invoke(this, parent);
         }
-        foreach (var source in current)
-            if (_subscriptions.Add(source))
-                source.CollectionChanged += OnChanged;
     }
 
     private void OnChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
-        if (sender is IEnumerable source)
-            _invalid.Add(source);
-        Changed?.Invoke(this, EventArgs.Empty);
+        if (sender is INotifyCollectionChanged source && _observed.TryGetValue(source, out object? parent))
+            ChildrenChanged?.Invoke(this, parent);
     }
-
 }

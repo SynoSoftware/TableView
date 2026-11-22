@@ -422,10 +422,16 @@ The control deliberately has two extension mechanisms, with no overlap:
 Policy callbacks MUST be pure, synchronous, and cheap. The table never calls
 them per render frame. A sort or layout request reads its sort keys once on the
 UI thread, so a request whose selector fails throws there and changes nothing.
-The table keeps those keys. A projection reads identity on the worker once per
+The table keeps those keys. A hierarchy reads each group's keys on the worker
+when the group is shown, so there a failing selector faults `ViewReady` and the
+table goes back to the sort its rows show. A projection reads identity on the worker once per
 row of a source snapshot it has not seen, and a sort key only for a row that
 arrived, came back as a new instance, or was named by `RefreshView`; selection
-and hierarchy capture still read identity on the UI thread. Key and sort-key
+still reads identity on the UI thread. A hierarchy reads identity, sort keys
+and its `children`, `isExpanded` and `hasUnrealizedChildren` selectors on the
+worker ([hierarchy extension](hierarchy.md#source-identity-and-projection)), so
+a hierarchy that breaks its rules faults `ViewReady` instead of throwing from
+the `ItemsSource` setter. Key and sort-key
 selectors and comparisons therefore must not access UI state; captured key values must remain stable. `Comparer<TKey>.Default` supplies normal .NET ordering, including enums
 and nullable keys; default nulls come first ascending. An optional comparer
 expresses domain ordering, such as unknown values last or ordinal text. Preserve
@@ -511,12 +517,13 @@ background data marshals a completed update to that queue before changing its
 source. The table does not dispatch, serialize, cancel, or order external
 updates.
 
-Source capture, hierarchy capture and the policy selectors other than key and
-sort-key selectors stay on the UI thread because the host's collections may be
-UI-owned. TableView then reads identity
+Source capture, the copy of a notifying child collection, and the policy
+selectors other than key, sort-key and hierarchy selectors stay on the UI
+thread because the host's collections may be UI-owned. TableView then reads identity
 and sort keys at most once per row and prepares validation, sorting, membership
-holds, pinning, hierarchy projection, position indices and collection edits on
-a worker. It gives each row a slot, a small number the row keeps while the view
+holds, pinning, the hierarchy's capture and view, position indices and
+collection edits on a worker; a hierarchy's plain child collections are read
+there too and must not change once supplied. A flat table gives each row a slot, a small number the row keeps while the view
 shows it or the source has it, and keeps by slot between updates where each row
 stands and each row's sort key, so an update does work in proportion to the
 rows that arrived, left or were named, not to every row. Key selectors run on that worker for every new source snapshot,

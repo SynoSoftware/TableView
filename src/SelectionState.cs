@@ -23,7 +23,7 @@ internal sealed class ItemIdentity : IEqualityComparer<object>
 
     /// <remarks>
     /// Null only from a selector that breaks section 5. Where rows enter, the table refuses such a
-    /// row: <see cref="Body.Slots.Number"/> and <see cref="Hierarchy.Capture"/>.
+    /// row: <see cref="Body.Slots.Number"/> and <see cref="Body.Tree.Grow"/>.
     /// </remarks>
     internal object KeyOf(object item) => _key is { } key ? key(item) : item;
 

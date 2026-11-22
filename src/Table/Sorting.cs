@@ -172,15 +172,17 @@ public sealed partial class Table
     /// <summary>
     /// Reads the requested column's sort keys on the UI thread, so a request whose selector
     /// fails throws here and leaves the table unchanged. The preparation keeps these keys; later
-    /// ones read on the worker only the keys of rows that arrived or that the host named.
+    /// ones read on the worker only the keys of rows that arrived or that the host named. A
+    /// hierarchy reads each group's keys on the worker when the group is shown, so a sort costs
+    /// the UI thread nothing per row; a failing selector faults <see cref="ViewReady"/>, and the
+    /// table goes back to the sort its rows show.
     /// </summary>
     private Body.SortKeys? CaptureSort(EffectiveColumn? column)
     {
-        if (_sortMode == SortMode.External || column is null)
+        if (_sortMode == SortMode.External || column is null || _hierarchy is not null)
             return null;
-        IReadOnlyCollection<object> rows = _hierarchy is null ? _source.Snapshot : CaptureHierarchy(_source.Snapshot).Nodes.Keys;
         var keys = column.Column.SortKeys!();
-        keys.ReadAll(rows);
+        keys.ReadAll(_source.Snapshot);
         return keys;
     }
 

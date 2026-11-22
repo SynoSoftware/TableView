@@ -26,7 +26,6 @@ namespace Syno.TableView.Body;
 /// </remarks>
 internal sealed class View : Collection<object?>, IBindableObservableVector, ISelectionInfo
 {
-    private readonly List<object> _rows;
     private readonly Positions _positions;
     private readonly Func<object, bool> _isSelected;
     private readonly Func<IEnumerable<int>> _selected;
@@ -41,19 +40,18 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
         : base(positions)
     {
         _positions = positions;
-        _rows = positions.Rows;
         _isSelected = isSelected;
         _selected = selected;
     }
 
     /// <summary>The table's face of the view: every row it shows, in order.</summary>
-    internal IReadOnlyList<object> Rows => _rows;
+    internal IReadOnlyList<object> Rows => _positions.Rows;
 
     /// <summary>The list is still owed a change in count: its count is not the view's.</summary>
-    internal bool Behind => Count != _rows.Count;
+    internal bool Behind => Count != _positions.Rows.Count;
 
     /// <summary>Rows wait to arrive at the end, rather than vacant positions to leave.</summary>
-    internal bool Arriving => Count < _rows.Count;
+    internal bool Arriving => Count < _positions.Rows.Count;
 
     // Native vector events avoid marshaling a .NET collection event and its item lists per row.
     public event BindableVectorChangedEventHandler? VectorChanged;
@@ -128,7 +126,7 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
         {
             if (Arriving)
             {
-                Arrive();
+                Arrive(Count);
             }
             else
             {
@@ -145,21 +143,20 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     {
         while (Arriving && Count <= index)
         {
-            Arrive();
+            Arrive(Count);
         }
     }
 
     /// <summary>
-    /// Tell the list of the next row waiting at the end, as the platform's placeholder, null. The
-    /// list reads the inserted item inside the notice and wraps it for COM, so announcing the row
-    /// itself gave every row the table ever inserted a wrapper, a GC handle and a finalizable
-    /// releaser, on screen or not: 165,559 wrappers for 159,810 peers. Inside a notice the panel
-    /// only records the insertion (<c>ModernCollectionBasePanel::OnItemAdded</c>) and builds
-    /// containers in its next layout, which reads the row standing there by then.
+    /// Tell the list of a row arriving at <paramref name="at"/>, as the platform's placeholder,
+    /// null. The list reads the inserted item inside the notice and wraps it for COM, so
+    /// announcing the row itself gave every row the table ever inserted a wrapper, a GC handle and
+    /// a finalizable releaser, on screen or not: 165,559 wrappers for 159,810 peers. Inside a
+    /// notice the panel only records the insertion (<c>ModernCollectionBasePanel::OnItemAdded</c>)
+    /// and builds containers in its next layout, which reads the row standing there by then.
     /// </summary>
-    private void Arrive()
+    private void Arrive(int at)
     {
-        int at = Count;
         _positions.Placeholder = at;
         _positions.Count++;
         try
@@ -186,7 +183,7 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     /// insert animation: blank for its first 300 ms.
     /// </remarks>
     public bool IsSelected(int index) =>
-        index >= 0 && index < Count && index < _rows.Count && _isSelected(_rows[index]);
+        index >= 0 && index < Count && index < _positions.Rows.Count && _isSelected(_positions.Rows[index]);
 
     /// <summary>
     /// Called by the list for its own gestures, a press, a tap, Space or Ctrl+A on a container,
@@ -202,7 +199,7 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     /// <summary>The selected positions the list knows of, as runs, read from the selection.</summary>
     public IReadOnlyList<ItemIndexRange> GetSelectedRanges()
     {
-        int end = Math.Min(Count, _rows.Count);
+        int end = Math.Min(Count, _positions.Rows.Count);
         List<int> positions = _selected().Where(index => index >= 0 && index < end).ToList();
         positions.Sort();
 
@@ -245,14 +242,203 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
                     Insert(edit.Index, edit.Row!);
                     break;
                 case EditKind.Replace:
-                    _rows[edit.Index] = edit.Row!;
+                    _positions.List[edit.Index] = edit.Row!;
                     break;
                 case EditKind.Resize:
                     // A longer view's new positions are null only until the replacements that
                     // follow place every one of them (Changes.Resize).
-                    CollectionsMarshal.SetCount(_rows, edit.Index);
+                    CollectionsMarshal.SetCount(_positions.List, edit.Index);
                     break;
             }
+        }
+    }
+
+    /// <summary>
+    /// Show a hierarchy's rows after an update, and return whether any row joined, left or moved.
+    /// The list is told, with notices at their positions, every row that leaves, joins or moves
+    /// among the containers it holds, as <see cref="Changes"/> tells it for a flat table, and the
+    /// change in count above its cache, as the flat table tells the membership inside its cache.
+    /// Every other position takes its row without a notice, and the rest of the change in count
+    /// reaches the list at its end (<see cref="CatchUp(long)"/>). The work is sized by the
+    /// containers and by the change in count above the cache, not by the rows.
+    /// </summary>
+    /// <param name="before">The rows the list was last told of.</param>
+    /// <param name="realized">The positions the list holds a container for, ascending.</param>
+    /// <param name="cached">
+    /// The first position of the list's cache. A container above it is one the list pinned, such
+    /// as the focused row's, and the change in count between it and the cache is told too.
+    /// </param>
+    /// <remarks>
+    /// A change in count above the cache is told row by row, because the list takes no notice for
+    /// several rows and a reset drops every container. A count that changes inside or below the
+    /// cache is told at the end instead, so a folder of any size that opens on screen costs notices
+    /// only for the containers it moves.
+    /// </remarks>
+    internal bool Show(Tree before, Tree.Grown grown, IReadOnlyList<int> realized, int cached)
+    {
+        Tree after = grown.Tree;
+        IReadOnlyList<Tree.Splice> splices = grown.Shown.Splices;
+        _positions.Rows = after;
+        bool changed = false;
+        foreach (Tree.Splice splice in splices)
+            changed |= splice.Removed > 0 || splice.Inserted > 0;
+        if (!changed)
+            return false;
+
+        // A container on a vacant position shows no row and takes no part.
+        int end = Math.Min(Count, before.Count);
+        List<Held> held = new(realized.Count);
+        int top = -1;
+        foreach (int index in realized)
+        {
+            if (index >= end)
+                break;
+            held.Add(new(before[index], index));
+            if (top < 0 && index >= cached)
+                top = index;
+        }
+
+        if (held.Count == 0)
+            return true;
+        TellAbove(splices, top >= 0 ? top : held[0].At, held);
+        held.RemoveAll(container => container.At < 0);
+
+        List<Run> runs = [];
+        for (int i = 0; i < held.Count; i++)
+        {
+            int at = held[i].At;
+            if (runs.Count > 0 && runs[^1].End == at)
+                runs[^1] = runs[^1] with { End = at + 1 };
+            else
+                runs.Add(new(at, at + 1, i));
+        }
+
+        // Every run loses its leaving rows before any run gains its new ones, highest run first,
+        // so no row is in the list twice and no run's removals move a run below it.
+        List<int>[] stayed = new List<int>[runs.Count];
+        for (int r = runs.Count - 1; r >= 0; r--)
+            stayed[r] = RemoveFromRun(after, runs[r], held);
+        for (int r = 0; r < runs.Count; r++)
+            InsertIntoRun(after, runs[r], stayed[r]);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Show a hierarchy's rows that share no row with the rows before: a different list. Every
+    /// position takes its new row without a notice, as <see cref="Changes"/> flips a flat table's,
+    /// and the change in count reaches the list at its end.
+    /// </summary>
+    internal void Flip(Tree after) => _positions.Rows = after;
+
+    /// <summary>A container's row before the update, and its position in the list, or -1 once the list was told the row left.</summary>
+    private readonly record struct Held(object Row, int At);
+
+    /// <summary>Containers at consecutive positions: <c>Start</c> up to <c>End</c>, the first of them at <c>First</c> in the held containers.</summary>
+    private readonly record struct Run(int Start, int End, int First);
+
+    /// <summary>
+    /// Tell the list the splices' changes in count above <paramref name="top"/>, the first
+    /// container of the cache, where they happen, and move the held containers with them.
+    /// </summary>
+    private void TellAbove(IReadOnlyList<Tree.Splice> splices, int top, List<Held> held)
+    {
+        foreach (Tree.Splice splice in splices)
+        {
+            // Positions up to the shorter of the two runs are replaced; past it the count changes.
+            int at = splice.At + Math.Min(splice.Removed, splice.Inserted);
+            int difference = splice.Inserted - splice.Removed;
+            if (difference > 0 && at <= top)
+            {
+                for (int i = 0; i < difference; i++)
+                    Arrive(at + i);
+                Move(held, at, difference);
+                top += difference;
+            }
+            else if (difference < 0 && at < top)
+            {
+                // A removal that reaches into the cache leaves the rest to the runs.
+                int above = Math.Min(-difference, top - at);
+                for (int i = 0; i < above; i++)
+                {
+                    _positions.Count--;
+                    Raise(CollectionChange.ItemRemoved, at);
+                }
+
+                Move(held, at, -above);
+                top -= above;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Move the held containers after <paramref name="count"/> positions joined at
+    /// <paramref name="at"/>, or left from it when negative. A container whose position left is
+    /// marked gone.
+    /// </summary>
+    private static void Move(List<Held> held, int at, int count)
+    {
+        for (int i = 0; i < held.Count; i++)
+        {
+            int position = held[i].At;
+            if (position < at)
+                continue;
+            held[i] = held[i] with { At = count < 0 && position < at - count ? -1 : position + count };
+        }
+    }
+
+    /// <summary>
+    /// Remove from a run of containers, highest first, every row that does not stay in it: a row
+    /// stays when its new position is in the run and it belongs to a longest run of such rows
+    /// whose positions increase. Returns the new positions of the rows that stay, ascending.
+    /// </summary>
+    private List<int> RemoveFromRun(Tree after, Run run, List<Held> held)
+    {
+        int count = run.End - run.Start;
+        int[] target = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            int to = after.IndexOf(held[run.First + i].Row);
+            target[i] = to >= run.Start && to < run.End ? to : -1;
+        }
+
+        bool[] stays = Changes.Longest(target);
+        for (int i = count - 1; i >= 0; i--)
+        {
+            if (stays[i])
+                continue;
+            _positions.Count--;
+            Raise(CollectionChange.ItemRemoved, run.Start + i);
+        }
+
+        List<int> stayed = new(count);
+        for (int i = 0; i < count; i++)
+        {
+            if (stays[i])
+                stayed.Add(target[i]);
+        }
+
+        return stayed;
+    }
+
+    /// <summary>
+    /// Insert into a run, ascending, every position whose row did not stay there. A position past
+    /// the last row stays vacant, so a run at the end may end shorter.
+    /// </summary>
+    /// <param name="stayed">The positions of the rows that stayed, ascending.</param>
+    private void InsertIntoRun(Tree after, Run run, List<int> stayed)
+    {
+        int next = 0;
+        int end = Math.Min(run.End, after.Count);
+        for (int index = run.Start; index < end; index++)
+        {
+            if (next < stayed.Count && stayed[next] == index)
+            {
+                next++;
+                continue;
+            }
+
+            Arrive(index);
         }
     }
 
@@ -271,9 +457,13 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     /// The list's face of the rows: the positions it has been told of. Past the last row a position
     /// is vacant and reads as null; a row past <see cref="Count"/> has not arrived.
     /// </summary>
-    private sealed class Positions(List<object> rows) : IList<object?>
+    private sealed class Positions(List<object> list) : IList<object?>
     {
-        internal List<object> Rows { get; } = rows;
+        /// <summary>A flat table's rows, which its edits change in place.</summary>
+        internal List<object> List { get; } = list;
+
+        /// <summary>The rows the positions read: <see cref="List"/>, or a hierarchy's tree.</summary>
+        internal IReadOnlyList<object> Rows { get; set; } = list;
 
         /// <summary>The position an insertion notice announces as a placeholder, or -1.</summary>
         internal int Placeholder { get; set; } = -1;
@@ -290,21 +480,28 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
                 ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Count, nameof(index));
                 return index < Rows.Count && index != Placeholder ? Rows[index] : null;
             }
-            set => Rows[index] = value ?? throw new ArgumentNullException(nameof(value));
+            set => List[index] = value ?? throw new ArgumentNullException(nameof(value));
         }
 
-        public int IndexOf(object? item) =>
-            item is null ? -1 : Rows.IndexOf(item, 0, Math.Min(Count, Rows.Count));
+        public int IndexOf(object? item)
+        {
+            if (item is null)
+                return -1;
+            if (Rows is not Tree tree)
+                return List.IndexOf(item, 0, Math.Min(Count, List.Count));
+            int index = tree.IndexOf(item);
+            return index >= 0 && index < Count && ReferenceEquals(tree[index], item) ? index : -1;
+        }
 
         public void Insert(int index, object? item)
         {
-            Rows.Insert(index, item ?? throw new ArgumentNullException(nameof(item)));
+            List.Insert(index, item ?? throw new ArgumentNullException(nameof(item)));
             Count++;
         }
 
         public void RemoveAt(int index)
         {
-            Rows.RemoveAt(index);
+            List.RemoveAt(index);
             Count--;
         }
 

@@ -13,9 +13,10 @@ for this documentation review.
 | --- | --- |
 | Public control, template lifetime, composition | [Table](../src/Table.cs) and its parts in [Table/](../src/Table/). |
 | Source subscription and coherent source capture | [Body.Source](../src/Body/Source.cs). |
-| Optional child membership and subscriptions | [Hierarchy](../src/Hierarchy.cs), configured by `Schema<TRow>.Hierarchy`. |
-| Worker ordering, holds, sorted merge and hierarchy projection for one update | [Body.Projection](../src/Body/Projection.cs), from the source snapshot and UI state captured by [Table/View](../src/Table/View.cs). |
-| Each row's slot and what updates keep by slot: view index, sibling place, source numbering, stale sort keys; committed on the UI thread, or, for a list that shares no row with the view, swapped for a key map the worker built | [Body.Slots](../src/Body/Slots.cs); the column's kept sort keys are [Body.SortKeys](../src/Body/SortKeys.cs). |
+| Optional hierarchy callbacks and child-collection subscriptions | [Hierarchy](../src/Hierarchy.cs), configured by `Schema<TRow>.Hierarchy`. |
+| A hierarchy's immutable private view: captured groups, open rows, index ↔ row, and the worker step that builds the next view with its splices | [Body.Tree](../src/Body/Tree.cs) and [its growth](../src/Body/Tree/Growth.cs); each row's parent, index and children are in [Body.Places](../src/Body/Places.cs). [Table/Hierarchy](../src/Table/Hierarchy.cs) gathers requests and applies results. |
+| Worker ordering, holds and sorted merge of a flat table for one update | [Body.Projection](../src/Body/Projection.cs), from the source snapshot and UI state captured by [Table/View](../src/Table/View.cs). |
+| Each row's slot of a flat table and what updates keep by slot: view index, source numbering, stale sort keys; committed on the UI thread, or, for a list that shares no row with the view, swapped for a key map the worker built | [Body.Slots](../src/Body/Slots.cs); the column's kept sort keys are [Body.SortKeys](../src/Body/SortKeys.cs). |
 | Worker collection-edit planning, from what the list holds (`Changes.Screen`) | [Body.Changes](../src/Body/Changes.cs). |
 | Displayed sequence, applying prepared edits and the selected state the list reads | [Body.View](../src/Body/View.cs). It has two faces: `Rows`, every row the table shows, and the collection itself, the positions the list has been told of. |
 | Telling the list a change in count in slices, and showing a different list's rows in the containers below the screen | `CatchUp` and `QueueRebind` in [Table/View](../src/Table/View.cs). |
@@ -42,14 +43,15 @@ keys; `External` retains source order while exposing header criteria through
 the existing `Sort`, `Layout` and `LayoutChanged` interfaces. The same owner
 bypasses settling and local pointer-order pinning for external sorts. The worker
 receives those decisions and the effective interval rather than deriving them
-again. Hierarchy projection, membership holds and selection reconciliation remain
-shared. A hierarchy snapshot travels with its projection request and is accepted
-only with that request's current result; no separate pending snapshot owns it.
+again.
 
 The [hierarchy extension](hierarchy.md) keeps host expansion state outside the
-control. Captured child membership feeds the same private view, sorting cadence
-and selection reconciliation as flat rows. `Table/Hierarchy.cs` integrates
-navigation and collapse focus; `Body.Surface` adds hierarchy automation to its
+control. A hierarchy does not use `Body.Projection` or `Body.Slots`: the
+worker builds the next `Body.Tree` from the current one and a request of what
+changed, and the UI thread swaps it into `Body.View` and raises notices only
+for the rows in the list's cache. Sorting cadence and selection reconciliation
+are the flat table's. `Table/Hierarchy.cs` integrates navigation and collapse
+focus; `Body.Surface` adds hierarchy automation to its
 existing item peers. Flat schemas do not allocate this source state or cell
 chrome. The sample's Project plan page supplies a non-torrent hierarchy with a
 large collapsed branch.

@@ -793,7 +793,7 @@ public sealed partial class Table
             _detached
             || !_selection.IsInteractive(item)
             || !SameSelection(packet, Selection)
-            || !View.Any(row => ReferenceEquals(row, item))
+            || !ReferenceEquals(ResolveItem(item), item)
             || _surface is null
             || !ReferenceEquals(RowItem(placementTarget), item)
         )
@@ -1361,7 +1361,7 @@ public sealed partial class Table
                             ? _selection.IsSame(item, _selection.Focus)
                             : ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), handoff)
                                 && ReferenceEquals(_selection.Focus, focus)
-                                && View.Contains(item)
+                                && ReferenceEquals(ResolveItem(item), item)
                     ) && RowContainer(item) is Control realized
                 )
                 {

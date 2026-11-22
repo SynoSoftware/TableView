@@ -29,9 +29,6 @@ internal sealed class Slots
     /// <summary>Each slot's committed index in the view, or -1.</summary>
     private int[] _index = [];
 
-    /// <summary>Each shown hierarchy row's committed place among its siblings, from 1.</summary>
-    private int[] _sibling = [];
-
     /// <summary>The rows the numbered source added since the last commit, by key.</summary>
     private readonly Dictionary<object, int> _joined;
 
@@ -61,8 +58,6 @@ internal sealed class Slots
 
     /// <summary>Each slot's index in the prepared order, or -1.</summary>
     private int[] _next = [];
-
-    private int[] _nextSibling = [];
 
     /// <summary>The preparation wrote a new order, which <see cref="Commit"/> makes the view's.</summary>
     private bool _ordered;
@@ -103,12 +98,6 @@ internal sealed class Slots
             ? _index[slot]
             : -1;
 
-    /// <summary>The place of a shown hierarchy row among its siblings, from 1; 0 for a row not shown.</summary>
-    internal int SiblingOf(object item) =>
-        _identity.KeyOf(item) is { } key && _map.TryGetValue(key, out int slot) && InView(slot) && slot < _sibling.Length
-            ? _sibling[slot]
-            : 0;
-
     /// <summary>
     /// The source has <paramref name="item"/>'s row and the view holds it back. Reads the
     /// worker's numbering, so it is asked only while no preparation runs.
@@ -127,7 +116,6 @@ internal sealed class Slots
             (_shown, _order) = (_order, _shown);
             _shownCount = _orderCount;
             (_index, _next) = (_next, _index);
-            (_sibling, _nextSibling) = (_nextSibling, _sibling);
         }
 
         bool remapped = _remapped is not null;
@@ -454,16 +442,6 @@ internal sealed class Slots
         _orderCount = count;
         _ordered = true;
         _sorted = sorted;
-    }
-
-    internal void SetSibling(int slot, int place)
-    {
-        if (_nextSibling.Length < _sourceAt.Length)
-        {
-            Array.Resize(ref _nextSibling, _sourceAt.Length);
-        }
-
-        _nextSibling[slot] = place;
     }
 
     /// <summary>

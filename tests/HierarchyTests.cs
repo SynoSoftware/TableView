@@ -21,6 +21,43 @@ public class HierarchyTests
         public override string ToString() => Name;
     }
 
+    /// <summary>A row whose children are a plain list the host replaces, as file and folder trees do.</summary>
+    private sealed class PlainNode(string name)
+    {
+        internal string Name { get; } = name;
+        internal IReadOnlyList<PlainNode> Children { get; set; } = [];
+        internal bool IsExpanded { get; set; } = true;
+
+        public override string ToString() => Name;
+    }
+
+    [TestMethod]
+    public Task NamedRefreshReadsANewPlainChildList() =>
+        TestHost.RunAsync(async () =>
+        {
+            PlainNode folder = new("folder"),
+                leaf = new("leaf");
+            Column name = TestData.Column("name");
+            Table table = TestData.Table(name);
+            table
+                .Schema<PlainNode>()
+                .Key(row => row.Name)
+                .Hierarchy(
+                    name,
+                    row => row.Children,
+                    row => row.IsExpanded,
+                    (row, value) => row.IsExpanded = value
+                );
+            table.ItemsSource = new[] { folder, leaf };
+            await TableHarness.LoadAsync(table);
+            CollectionAssert.AreEqual(new[] { "folder", "leaf" }, Names(table));
+
+            folder.Children = [new PlainNode("child")];
+            table.RefreshView(new object[] { folder });
+            await table.ViewReady;
+            CollectionAssert.AreEqual(new[] { "folder", "child", "leaf" }, Names(table));
+        });
+
     [TestMethod]
     public Task SiblingSortingAndCollapseKeepCommandsOnVisibleRows() =>
         TestHost.RunAsync(async () =>
@@ -175,11 +212,23 @@ public class HierarchyTests
             await table.ViewReady;
             CollectionAssert.AreEqual(new[] { "root", "child", "addition" }, Names(table));
 
+            // The table reads a group on its worker, so a collapsed group with a repeated row is
+            // refused through ViewReady, and the rows shown before stay.
             Node invalid = new("invalid", new("duplicate"), new("duplicate"))
             {
                 IsExpanded = false,
             };
-            Expect.Throws<InvalidOperationException>(() => table.ItemsSource = new[] { invalid });
+            table.ItemsSource = new[] { invalid };
+            InvalidOperationException? refused = null;
+            try
+            {
+                await table.ViewReady;
+            }
+            catch (InvalidOperationException error)
+            {
+                refused = error;
+            }
+            Assert.IsNotNull(refused);
             CollectionAssert.AreEqual(new[] { "root", "child", "addition" }, Names(table));
         });
 
@@ -247,7 +296,7 @@ public class HierarchyTests
 
     private static string[] Names(Table table) =>
         ((IEnumerable)Proof.Descendant<ListView>(table)!.ItemsSource)
-            .Cast<Node>()
-            .Select(row => row.Name)
+            .Cast<object>()
+            .Select(row => $"{row}")
             .ToArray();
 }

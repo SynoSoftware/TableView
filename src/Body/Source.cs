@@ -33,7 +33,6 @@ internal sealed class Source
         RequireUiThread();
 
         IReadOnlyList<object> next = Capture(source);
-        Hierarchy?.Invalidate();
         Detach();
         _source = source;
         if (!_suspended)
@@ -48,7 +47,6 @@ internal sealed class Source
     internal void Withdraw(IReadOnlyList<object> shown)
     {
         RequireUiThread();
-        Hierarchy?.Invalidate();
         Detach();
         _source = null;
         _snapshot = shown;
@@ -68,10 +66,10 @@ internal sealed class Source
         _suspended = false;
         Hierarchy?.Resume();
         Attach();
+        // A hierarchy's observed child collections report themselves (Hierarchy.Resume); its plain
+        // ones change only through a refresh or new roots, which the table kept while it was away.
         if (_source is INotifyCollectionChanged)
             SnapshotChanged?.Invoke(this, Capture(_source));
-        else if (Hierarchy is not null)
-            SnapshotChanged?.Invoke(this, _snapshot);
     }
 
     private void Attach()

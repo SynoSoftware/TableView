@@ -357,7 +357,11 @@ public sealed partial class Table : Control
 
         // Install identity before resolving the pending initial selection.
         _identity.Install(ItemKey, KeyComparer);
-        _slots = new Body.Slots(_identity, _view.Rows);
+        // A hierarchy keeps its rows in its tree instead (Table/Hierarchy.cs).
+        if (_hierarchy is null)
+            _slots = new Body.Slots(_identity, _view.Rows);
+        else
+            _growth!.Roots = _source.Snapshot;
         _selection.RehashIdentity();
 
         EffectiveLayout.SetOrder(_baselineOrder);
@@ -636,7 +640,11 @@ public sealed partial class Table : Control
         _source.Withdraw(_shownSource);
         // A fill still waiting is for rows the person has left.
         _fillDelay?.Stop();
-        if (_preparingView)
+        if (_hierarchy is not null)
+        {
+            WithdrawRoots();
+        }
+        else if (_preparingView)
         {
             Supersede();
         }

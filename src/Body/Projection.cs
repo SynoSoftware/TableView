@@ -4,8 +4,9 @@ using System.Diagnostics;
 namespace Syno.TableView.Body;
 
 /// <summary>
-/// Prepares one update of the table's display projection from captured values and the rows'
-/// <see cref="Slots"/>, without accessing WinUI.
+/// Prepares one update of a flat table's display projection from captured values and the rows'
+/// <see cref="Slots"/>, without accessing WinUI. A hierarchy's rows are prepared by
+/// <see cref="Tree"/> instead.
 /// </summary>
 internal sealed class Projection
 {
@@ -14,13 +15,6 @@ internal sealed class Projection
         internal required IReadOnlyList<object> Source { get; init; }
         internal required ItemIdentity Identity { get; init; }
         internal Type? RowType { get; init; }
-        internal Hierarchy.Snapshot? Hierarchy { get; init; }
-        internal Hierarchy.Snapshot? PreviousHierarchy { get; init; }
-        /// <summary>The set a table without a hierarchy passes; nothing writes to it.</summary>
-        internal static readonly IReadOnlySet<object> None = new HashSet<object>(ReferenceEqualityComparer.Instance);
-
-        internal IReadOnlySet<object> Expanded { get; init; } = None;
-        internal IReadOnlySet<object> Expandable { get; init; } = None;
     }
 
     internal sealed record Ordering
@@ -32,7 +26,6 @@ internal sealed class Projection
         internal SortKeys? Read { get; init; }
 
         internal SortDirection Direction { get; init; }
-        internal bool Local { get; init; }
         internal bool Reorders { get; init; }
         internal bool Changed { get; init; }
         internal TimeSpan Interval { get; init; }
@@ -87,8 +80,6 @@ internal sealed class Projection
         internal required Changes Changes { get; init; }
         internal bool Settles { get; init; }
         internal TimeSpan? SettleAfter { get; init; }
-        internal bool StructureChanged { get; init; }
-        internal bool HasChildren { get; init; }
     }
 
     private static readonly HashSet<int> NoPins = [];
@@ -99,8 +90,6 @@ internal sealed class Projection
     private readonly Comparison<int> _compare;
     private readonly Dictionary<object, (bool Present, long Named)> _released;
     private HashSet<object> _held;
-    private readonly Hierarchy.Snapshot? _hierarchy;
-    private readonly IReadOnlyDictionary<object, Hierarchy.Node>? _nodes;
     private IReadOnlyList<object> _source = [];
     private long? _orderSettledAt;
     private TimeSpan? _settleAfter;
@@ -112,14 +101,11 @@ internal sealed class Projection
         _slots = slots;
         _identity = input.Rows.Identity;
         _compare = Compare;
-        _hierarchy = input.Rows.Hierarchy;
         _released = new(input.Holding.Released, _identity);
         _held = input.Holding.Held;
-        _nodes = _hierarchy?.Nodes.Values.ToDictionary(node => node.Item, ReferenceEqualityComparer.Instance);
         _orderSettledAt = input.Ordering.SettledAt;
     }
 
-    private bool SortsLocally => _input.Ordering.Local;
     private TimeSpan _sortInterval => _input.Ordering.Interval;
     private bool _settleShowing => _input.Ordering.Showing;
     private bool IsPointed => _input.Holding.Pointed;
@@ -135,7 +121,7 @@ internal sealed class Projection
     {
         _cancellation = cancellation;
         var rows = _input.Rows;
-        _source = _hierarchy is null ? rows.Source : Project(null);
+        _source = rows.Source;
         _slots.Begin();
         _slots.Number(_source, rows.RowType, cancellation);
         cancellation.ThrowIfCancellationRequested();
@@ -145,9 +131,6 @@ internal sealed class Projection
         else
             _slots.Name(_input.Refresh.Rows);
         AddReleases();
-        bool structureChanged = _hierarchy is not null && !SameStructure();
-        if (structureChanged)
-            _orderSettledAt = null;
         (bool arranged, IReadOnlySet<int> pinned, bool settles) = _input.Ordering.Changed
             ? ChangedOrder()
             : ViewOrder();
@@ -167,8 +150,6 @@ internal sealed class Projection
             Changes = changes,
             Settles = settles,
             SettleAfter = _settleAfter,
-            StructureChanged = structureChanged,
-            HasChildren = _hierarchy is not null && HasChildren(arranged ? _slots.Order : _slots.Shown),
         };
     }
 
@@ -193,30 +174,6 @@ internal sealed class Projection
 
     private bool InSource(object row) => _slots.SlotOf(row) is var slot && slot >= 0 && _slots.InSource(slot);
 
-    private bool HasChildren(ReadOnlySpan<int> order)
-    {
-        foreach (int slot in order)
-        {
-            if (_input.Rows.Expandable.Contains(_slots.Row(slot)))
-                return true;
-        }
-        return false;
-    }
-
-    private bool SameStructure()
-    {
-        if (ReferenceEquals(_hierarchy, _input.Rows.PreviousHierarchy))
-            return true;
-        if (_input.Rows.PreviousHierarchy is not { } previous || _hierarchy is null)
-            return false;
-        if (previous.Nodes.Count != _nodes!.Count || !_hierarchy.Roots.SequenceEqual(previous.Roots, _identity))
-            return false;
-        var nodes = previous.Nodes.Values.ToDictionary(node => node.Item, _identity);
-        return _nodes.Values.All(node => nodes.TryGetValue(node.Item, out var before)
-            && _identity.Equals(node.Parent, before.Parent)
-            && node.Children.SequenceEqual(before.Children, _identity));
-    }
-
     private (bool Arranged, IReadOnlySet<int> Pinned, bool Settles) ChangedOrder()
     {
         var (_, held, released) = Hold(sortChanged: true);
@@ -226,22 +183,7 @@ internal sealed class Projection
     }
 
     /// <summary>The slots' order buffer holds <paramref name="count"/> rows to show; make them the prepared order.</summary>
-    private void Arrange(int count)
-    {
-        _slots.Arrange(count, sorted: _slots.Keys is not null);
-        if (_nodes is null)
-            return;
-        var counts = new Dictionary<object, int>(_identity);
-        int roots = 0;
-        foreach (int slot in _slots.Order)
-        {
-            var parent = _nodes[_slots.Row(slot)].Parent;
-            int sibling = parent is null ? ++roots : counts.GetValueOrDefault(parent) + 1;
-            if (parent is not null)
-                counts[parent] = sibling;
-            _slots.SetSibling(slot, sibling);
-        }
-    }
+    private void Arrange(int count) => _slots.Arrange(count, sorted: _slots.Keys is not null);
 
     /// <summary>
     /// Write the rows to show into the slots' order buffer, sorted when the table sorts, and
@@ -257,8 +199,6 @@ internal sealed class Projection
     /// </remarks>
     private int Sorted(bool staying, bool full)
     {
-        if (_hierarchy is not null)
-            return Tree();
         ReadOnlySpan<int> source = _slots.Source;
         int[] order = _slots.OrderBuffer(source.Length);
         int count = 0;
@@ -341,31 +281,6 @@ internal sealed class Projection
         }
     }
 
-    /// <summary>
-    /// A hierarchy's visible rows, ordered within each parent. The tree is captured again for
-    /// every update, so it is projected again from that capture.
-    /// </summary>
-    private int Tree()
-    {
-        ReadOnlySpan<int> source = _slots.Source;
-        int[] order = _slots.OrderBuffer(source.Length);
-        if (_slots.Keys is null)
-        {
-            source.CopyTo(order);
-            return source.Length;
-        }
-        var slots = new Dictionary<object, int>(source.Length, ReferenceEqualityComparer.Instance);
-        for (int position = 0; position < source.Length; position++)
-        {
-            slots[_source[position]] = source[position];
-            ReadKey(source[position]);
-        }
-        var sorted = Project(Comparer<object>.Create((left, right) => Compare(slots[left], slots[right])));
-        for (int index = 0; index < sorted.Count; index++)
-            order[index] = slots[sorted[index]];
-        return sorted.Count;
-    }
-
     private void ReadKey(int slot)
     {
         if (_slots.IsStale(slot) || !_slots.InView(slot))
@@ -384,38 +299,6 @@ internal sealed class Projection
             : _slots.Keys!.Compare(left, right);
         return order != 0 ? order : _slots.SourceAt(left).CompareTo(_slots.SourceAt(right));
     }
-
-    private IReadOnlyList<object> Project(IComparer<object>? comparer)
-    {
-        List<object> visible = [];
-        Stack<IEnumerator<object>> levels = new();
-        levels.Push(Order(_hierarchy!.Roots, comparer).GetEnumerator());
-        try
-        {
-            while (levels.TryPeek(out var level))
-            {
-                if (!level.MoveNext())
-                {
-                    levels.Pop().Dispose();
-                    continue;
-                }
-                var item = level.Current;
-                visible.Add(item);
-                var children = _nodes![item].Children;
-                if (children.Count > 0 && _input.Rows.Expanded.Contains(item))
-                    levels.Push(Order(children, comparer).GetEnumerator());
-            }
-        }
-        finally
-        {
-            foreach (var level in levels)
-                level.Dispose();
-        }
-        return visible;
-    }
-
-    private static IEnumerable<object> Order(IReadOnlyList<object> rows, IComparer<object>? comparer) =>
-        comparer is null ? rows : rows.OrderBy(item => item, comparer);
 
     /// <summary>
     /// The order the rows are actually shown in: the sorted source, except that rows already on
@@ -456,25 +339,11 @@ internal sealed class Projection
     /// </returns>
     private (bool Arranged, IReadOnlySet<int> Pinned, bool Settles) ViewOrder()
     {
-        if (_hierarchy is not null && !SortsLocally)
+        TimeSpan? wait = SettleWait(_sortInterval, _orderSettledAt, _slots.Shown.Count == 0, _settleShowing);
+        bool settles = wait is null;
+        if (!settles && _input.Holding.Releases.Count == 0 && _slots.Shows(_source))
         {
-            Arrange(Sorted(staying: false, full: false));
-            return (true, NoPins, true);
-        }
-        TimeSpan elapsed = _orderSettledAt is long settledAt
-            ? Stopwatch.GetElapsedTime(settledAt)
-            : TimeSpan.MaxValue;
-
-        // Natural order belongs to the host, which reorders when it means to, and the row-order
-        // column shows that same order, so holding it would delay the person's own reorder; an
-        // empty view has no established order to preserve; and a zero interval is the host asking
-        // for none of this. Until a frame shows the last settle, every update is one, so the
-        // changes of one turn land in one update.
-        bool settles = _sortInterval <= TimeSpan.Zero || _slots.Shown.Count == 0 || _settleShowing
-            || elapsed >= _sortInterval;
-        if (!settles && _hierarchy is null && _input.Holding.Releases.Count == 0 && _slots.Shows(_source))
-        {
-            _settleAfter = _sortInterval - elapsed;
+            _settleAfter = wait;
             return (false, NoPins, false);
         }
         var (staying, held, released) = Hold(waits: !settles);
@@ -492,8 +361,29 @@ internal sealed class Projection
         // A failed comparison must not consume a release or change held-row interactivity.
         AcceptHold(held, released);
         if (keeps)
-            _settleAfter = _sortInterval - elapsed;
+            _settleAfter = wait;
         return (!keeps, pinned, !keeps);
+    }
+
+    /// <summary>
+    /// How long a change of order waits for the settle at the end of the sort interval, or null
+    /// when it applies now. A flat table and a hierarchy settle by this one rule.
+    /// </summary>
+    /// <param name="interval">The sort interval, or zero when the sort never waits.</param>
+    /// <param name="settledAt">The <see cref="Stopwatch"/> timestamp of the last settle, or null before the first.</param>
+    /// <param name="empty">The view shows no rows.</param>
+    /// <param name="showing">A frame has not yet shown the last settle.</param>
+    internal static TimeSpan? SettleWait(TimeSpan interval, long? settledAt, bool empty, bool showing)
+    {
+        // Natural order belongs to the host, which reorders when it means to, and the row-order
+        // column shows that same order, so holding it would delay the person's own reorder; an
+        // empty view has no established order to preserve; and a zero interval is the host asking
+        // for none of this. Until a frame shows the last settle, every update is one, so the
+        // changes of one turn land in one update.
+        if (interval <= TimeSpan.Zero || empty || showing || settledAt is not long at)
+            return null;
+        TimeSpan elapsed = Stopwatch.GetElapsedTime(at);
+        return elapsed >= interval ? null : interval - elapsed;
     }
 
     /// <summary>
@@ -541,7 +431,7 @@ internal sealed class Projection
     /// </remarks>
     private (bool Staying, List<int> Held, List<object> Released) Hold(bool sortChanged = false, bool waits = false)
     {
-        bool holds = !sortChanged && !_input.Holding.Caused && _hierarchy is null
+        bool holds = !sortChanged && !_input.Holding.Caused
             && _slots.Shown.Count > 0 && (IsPointed || waits);
 
         // An entry whose change did not come within its lifetime ends here, so it cannot let a
@@ -607,7 +497,7 @@ internal sealed class Projection
     private int Pin(int count, bool staying, List<int> held, out IReadOnlySet<int> pinned)
     {
         pinned = NoPins;
-        bool reorders = _hierarchy is null && _input.Ordering.Reorders;
+        bool reorders = _input.Ordering.Reorders;
         int menu = reorders ? _slots.SlotOf(_menuRow) : -1;
         int pointed = reorders ? _slots.SlotOf(_pointedRow) : -1;
         if (held.Count == 0 && menu < 0 && pointed < 0)

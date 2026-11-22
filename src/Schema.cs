@@ -35,6 +35,15 @@ public sealed class Schema<TRow>
     /// itself: the host starts its load from that call and later supplies the children through
     /// <paramref name="children"/>. Supplied children take precedence over the flag. Omit it
     /// when every row's children are supplied.
+    /// <para>
+    /// <paramref name="children"/>, <paramref name="isExpanded"/> and
+    /// <paramref name="hasUnrealizedChildren"/> run on the preparation worker, so they read only
+    /// state the host publishes safely. A collection that is not
+    /// <see cref="System.Collections.Specialized.INotifyCollectionChanged"/> is read there too and
+    /// must not change once supplied: the host supplies a new collection and names its row with
+    /// <see cref="Table.RefreshView(IEnumerable{object})"/>. A notifying collection is read on the
+    /// UI thread and followed.
+    /// </para>
     /// </remarks>
     public Schema<TRow> Hierarchy(
         Column column,
