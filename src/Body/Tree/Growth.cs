@@ -748,7 +748,7 @@ internal sealed partial class Tree
                 // Equal keys keep the host's order, so the result is a stable sort's.
                 order.Sort((left, right) =>
                 {
-                    int compared = descending ? keys.Compare(right, left) : keys.Compare(left, right);
+                    int compared = keys.Compare(left, right, descending);
                     return compared != 0 ? compared : left.CompareTo(right);
                 });
                 if (group.Order is { } shown && order.SequenceEqual(shown.Natural))

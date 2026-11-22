@@ -209,6 +209,32 @@ public class SortingTests
             Assert.AreEqual(0, layouts);
         });
 
+    // A value the host does not know yet, such as a folder's size before Gozler gives it, sorts
+    // after the known values in both directions.
+    [TestMethod]
+    [DataRow(SortDirection.Ascending, new[] { "small", "big", "unknown" })]
+    [DataRow(SortDirection.Descending, new[] { "big", "small", "unknown" })]
+    public Task EmptyKeysSortLastInBothDirections(SortDirection direction, string[] expected) =>
+        TestHost.RunAsync(async () =>
+        {
+            Dictionary<string, long?> sizes = new() { ["unknown"] = null, ["small"] = 1, ["big"] = 2 };
+            Table table = TestData.Table(TestData.Column("size", 160));
+            table.ItemsSource = sizes.Keys.Select(key => new SortRow(key, 0)).ToArray();
+            table
+                .Schema<SortRow>()
+                .Key(row => row.Key)
+                .SortKey(table.Columns[0], row => sizes[row.Key], emptyLast: true);
+            table.Sort = new Sort(table.Columns[0], direction);
+
+            await TableHarness.LoadAsync(table);
+
+            ListView list = Proof.Descendant<ListView>(table)!;
+            CollectionAssert.AreEqual(
+                expected,
+                ((IEnumerable)list.ItemsSource).Cast<SortRow>().Select(row => row.Key).ToArray()
+            );
+        });
+
     [TestMethod]
     public Task Section9_AClickSortsAscendingAndTheNextReversesIt() =>
         TestHost.RunAsync(async () =>

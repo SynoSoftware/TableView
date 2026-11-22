@@ -25,10 +25,15 @@ internal abstract class SortKeys
 
     internal abstract void Read(int slot, object row);
 
-    internal abstract int Compare(int left, int right);
+    /// <summary>
+    /// The order of two slots' keys in the sort's direction. A descending sort swaps the keys
+    /// rather than negating the result, which would leave <see cref="int.MinValue"/> negative.
+    /// </summary>
+    internal abstract int Compare(int left, int right, bool descending);
 }
 
-internal sealed class SortKeys<TRow, TKey>(Func<TRow, TKey> key, IComparer<TKey> comparer) : SortKeys
+/// <param name="emptyLast">Whether a null key sorts after every other key in both directions.</param>
+internal sealed class SortKeys<TRow, TKey>(Func<TRow, TKey> key, IComparer<TKey> comparer, bool emptyLast) : SortKeys
 {
     private TKey[] _values = [];
     private TKey[] _read = [];
@@ -71,5 +76,12 @@ internal sealed class SortKeys<TRow, TKey>(Func<TRow, TKey> key, IComparer<TKey>
         _values[slot] = key((TRow)row);
     }
 
-    internal override int Compare(int left, int right) => comparer.Compare(_values[left], _values[right]);
+    internal override int Compare(int left, int right, bool descending)
+    {
+        TKey first = _values[left],
+            second = _values[right];
+        if (emptyLast && (first is null || second is null))
+            return first is null ? (second is null ? 0 : 1) : -1;
+        return descending ? comparer.Compare(second, first) : comparer.Compare(first, second);
+    }
 }

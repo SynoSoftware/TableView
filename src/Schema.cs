@@ -128,17 +128,23 @@ public sealed class Schema<TRow>
     /// there. The selector therefore reads only state the host publishes safely, keys stay stable
     /// and the comparer does not access UI state.
     /// </summary>
+    /// <param name="emptyLast">
+    /// Whether a row whose key is null, a value the host does not know yet, sorts after every
+    /// other row in both directions, so a sort shows the known values first. Otherwise the
+    /// comparer places null, and a descending sort reverses it.
+    /// </param>
     public Schema<TRow> SortKey<TKey>(
         Column column,
         Func<TRow, TKey> key,
-        IComparer<TKey>? comparer = null
+        IComparer<TKey>? comparer = null,
+        bool emptyLast = false
     )
     {
         ArgumentNullException.ThrowIfNull(column);
         ArgumentNullException.ThrowIfNull(key);
         _table.RequireSetup();
         var comparison = comparer ?? Comparer<TKey>.Default;
-        column.SortKeys = () => new Body.SortKeys<TRow, TKey>(key, comparison);
+        column.SortKeys = () => new Body.SortKeys<TRow, TKey>(key, comparison, emptyLast);
         return this;
     }
 

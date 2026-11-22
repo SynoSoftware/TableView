@@ -289,14 +289,11 @@ internal sealed class Projection
 
     /// <summary>
     /// The sort column's order, and the source's order between rows whose keys are equal, so the
-    /// result is the one a stable sort of the source gives. A descending sort swaps the keys
-    /// rather than negating the result, which would leave <see cref="int.MinValue"/> negative.
+    /// result is the one a stable sort of the source gives.
     /// </summary>
     private int Compare(int left, int right)
     {
-        int order = _input.Ordering.Direction == SortDirection.Descending
-            ? _slots.Keys!.Compare(right, left)
-            : _slots.Keys!.Compare(left, right);
+        int order = _slots.Keys!.Compare(left, right, _input.Ordering.Direction == SortDirection.Descending);
         return order != 0 ? order : _slots.SourceAt(left).CompareTo(_slots.SourceAt(right));
     }
 
