@@ -1052,6 +1052,10 @@ public sealed partial class Table
     {
         SyncSelectionPolicy();
         int index = IndexInView(_selection.Current);
+        // With no current row, the move starts at the row whose focus visual the person sees.
+        if (index < 0 && FocusManager.GetFocusedElement(XamlRoot) is ListViewItem focused
+            && IsInsideRows(focused) && RowItem(focused) is { } shown)
+            index = IndexInView(shown);
         if (index < 0)
             return MoveCurrentToEdge(delta > 0, extend, ctrl);
         int target = index;
@@ -1266,8 +1270,28 @@ public sealed partial class Table
     /// </summary>
     private (object Item, FocusState Focus)? _pendingReveal;
 
-    /// <summary>Focus the row surface without changing selection or requiring a surviving row.</summary>
-    public bool FocusRows(FocusState state) => _surface?.Focus(state) == true;
+    /// <summary>
+    /// Focus the current row, or the first row when none is current, without changing selection
+    /// or requiring a surviving row. The list alone restores focus to the container at its last
+    /// focused index, which after a view change can show another row, often off screen (measured).
+    /// </summary>
+    public bool FocusRows(FocusState state)
+    {
+        if (_surface is null)
+        {
+            return false;
+        }
+
+        // A selection waiting for the view is the one that will stand.
+        object? current = _pendingSelection is { } pending ? pending.Current : _selection.Current;
+        if (current is not null)
+        {
+            return FocusRow(current, state) || _surface.Focus(state);
+        }
+        return View.Count > 0 && _surface.ContainerFromIndex(0) is Control first
+            ? first.Focus(state)
+            : _surface.Focus(state);
+    }
 
     /// <summary>
     /// Reveal an item without changing selection or keyboard focus. A source arrival waiting
@@ -1330,16 +1354,19 @@ public sealed partial class Table
     /// element's own focus state to whatever it lands on. That target is not scoped to this
     /// control, so focus can leave the table entirely: measured here, a sort with a focused row
     /// left focus on the host page's own Clear button. Restore the retained physical row when
-    /// available, otherwise the selection's logical focus.
+    /// available, otherwise the selection's logical focus. With neither, as in a different list,
+    /// the table keeps focus.
     /// </remarks>
     private void RestoreRowFocus(FocusState state, object? row = null)
     {
-        if (
-            state == FocusState.Unfocused
-            || (row ?? _selection.Focus) is not object item
-            || _surface is null
-        )
+        if (state == FocusState.Unfocused || _surface is null)
         {
+            return;
+        }
+
+        if ((row ?? _selection.Focus) is not object item)
+        {
+            KeepFocusWithoutRows(state);
             return;
         }
 
@@ -1371,11 +1398,46 @@ public sealed partial class Table
         );
     }
 
-    private void FocusRow(object item, FocusState state)
+    /// <summary>
+    /// Keep the focus that the rows held when no row was named to take it, as in a different list.
+    /// The focused container may leave in the coming layout, and the framework's rescue would then
+    /// carry focus to the next control outside the table (measured: a host's command line). Or the
+    /// list recycles that container for another row, often off screen, so a screen reader names a
+    /// row that is not the current one (measured). So the table holds focus itself until layout is
+    /// done, then hands it to the rows through <see cref="FocusRows"/>; an empty list is not a tab
+    /// stop, so the table keeps it then. The table's key handling serves the rows in every case.
+    /// </summary>
+    private void KeepFocusWithoutRows(FocusState state)
+    {
+        if (FocusManager.GetFocusedElement(XamlRoot) is DependencyObject held && IsInsideRows(held))
+        {
+            Focus(state);
+        }
+
+        DispatcherQueue.TryEnqueue(
+            Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+            () =>
+            {
+                object? focused = FocusManager.GetFocusedElement(XamlRoot);
+                bool stray = ReferenceEquals(focused, this)
+                    || focused is ListViewItem row && IsInsideRows(row)
+                        && !(RowItem(row) is { } shown && _selection.IsSame(shown, _selection.Current));
+                if (_detached || _surface is null || !stray)
+                {
+                    return;
+                }
+
+                _ = FocusRows(state) || Focus(state);
+            }
+        );
+    }
+
+    /// <returns>Whether the row took focus, or will take it with the reveal that builds it.</returns>
+    private bool FocusRow(object item, FocusState state)
     {
         if (_surface is null)
         {
-            return;
+            return false;
         }
 
         // A realized row takes focus as it is. The forced layout pass is only for a row that
@@ -1391,10 +1453,10 @@ public sealed partial class Table
         {
             // The reveal that builds it is waiting for the frame; the focus goes with it.
             _pendingReveal = (item, state);
-            return;
+            return true;
         }
 
-        container?.Focus(state);
+        return container?.Focus(state) == true;
     }
 
     private ScrollViewer? InnerScrollViewer()

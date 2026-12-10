@@ -336,7 +336,7 @@ public class SelectionTests
         });
 
     [TestMethod]
-    public Task RemovingEverySelectedItemClearsCurrent() =>
+    public Task RemovingEverySelectedItemMovesCurrentToTheRowThatTookItsPlace() =>
         TestHost.RunAsync(async () =>
         {
             SelectionHarness h = await SelectionHarness.LoadAsync(4);
@@ -349,7 +349,21 @@ public class SelectionTests
 
             Assert.AreEqual(1, h.Events);
             Assert.AreEqual(0, h.SelectedKeys().Length);
-            Assert.IsNull(h.CurrentKey());
+            Assert.AreEqual("k2", h.CurrentKey());
+        });
+
+    [TestMethod]
+    public Task RemovingTheLastCurrentRowMovesCurrentToTheNewLastRow() =>
+        TestHost.RunAsync(async () =>
+        {
+            SelectionHarness h = await SelectionHarness.LoadAsync(4);
+
+            h.Table.Selection = new(Array.Empty<object>(), h[3]);
+
+            h.Rows.Remove(h[3]);
+            await h.Table.ViewReady;
+
+            Assert.AreEqual("k2", h.CurrentKey());
         });
 
     [TestMethod]

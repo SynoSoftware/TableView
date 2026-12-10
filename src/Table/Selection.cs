@@ -150,7 +150,8 @@ public sealed partial class Table
     /// was: the framework moves it when the focused container leaves.
     /// </summary>
     /// <param name="visuals">The update may have changed what the rows show besides the selection.</param>
-    private void ReconcileSelection(FocusState rowFocus, object? focusedItem, bool visuals)
+    /// <param name="currentAt">Where the current row stood before the update; see <see cref="SelectionState.Reconcile"/>.</param>
+    private void ReconcileSelection(FocusState rowFocus, object? focusedItem, bool visuals, int currentAt = -1)
     {
         SyncSelectionPolicy();
 
@@ -164,7 +165,8 @@ public sealed partial class Table
             _selection.Reconcile(
                 View,
                 CollapsedAncestor(_selection.Current),
-                CollapsedAncestor(_selection.Focus)
+                CollapsedAncestor(_selection.Focus),
+                currentAt
             );
         }
         if (_gesture == RowGesture.Marquee)

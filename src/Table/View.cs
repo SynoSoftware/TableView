@@ -704,6 +704,9 @@ public sealed partial class Table
         // carry a row's keyboard cue onto an unrelated control.
         if (rowFocus != FocusState.Unfocused)
             _surface?.Focus(FocusState.Pointer);
+        int currentAt = !prepared.Changes.IsDifferentList && _selection.Current is { } current
+            ? IndexInView(current)
+            : -1;
 
         bool viewMoved;
         _reconcilingView = true;
@@ -758,7 +761,7 @@ public sealed partial class Table
             : ResolveItem(focusedItem)
                 ?? CollapsedAncestor(focusedItem);
         bool showedSelection = _publishedSelection.Items.Count != 0;
-        ReconcileSelection(rowFocus, retained, visuals);
+        ReconcileSelection(rowFocus, retained, visuals, currentAt);
         if (prepared.Changes.IsDifferentList)
             ShowDifferentList(showedSelection);
     }

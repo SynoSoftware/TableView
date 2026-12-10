@@ -434,6 +434,7 @@ public sealed partial class Table
         int head = Reach();
         if (change.Splices.Count > 0 && rowFocus != FocusState.Unfocused)
             _surface?.Focus(FocusState.Pointer);
+        int currentAt = !change.IsDifferentList && _selection.Current is { } current ? IndexInView(current) : -1;
 
         Body.Tree before = hierarchy.Tree;
         hierarchy.Tree = grown.Tree;
@@ -488,7 +489,7 @@ public sealed partial class Table
             ScrollIntoView(retained);
         bool showedSelection = _publishedSelection.Items.Count != 0;
         // Expansion, children and interactivity may have changed for any shown row.
-        ReconcileSelection(rowFocus, retained, visuals: true);
+        ReconcileSelection(rowFocus, retained, visuals: true, currentAt);
         if (change.IsDifferentList)
             ShowDifferentList(showedSelection);
 

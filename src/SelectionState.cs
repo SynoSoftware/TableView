@@ -323,10 +323,12 @@ internal sealed class SelectionState
     /// Rehydrate tracked identities through the prepared index, prune what left or became
     /// non-interactive, and repair current without scanning every displayed row.
     /// </summary>
+    /// <param name="currentAt">Where the current row stood before the update, or -1 for a different list.</param>
     internal void Reconcile(
         IReadOnlyList<object> view,
         object? currentFallback = null,
-        object? focusFallback = null
+        object? focusFallback = null,
+        int currentAt = -1
     )
     {
         var kept = Limit(_selected.Select(Resolve).OfType<object>().OrderBy(_indexOf).ToList());
@@ -341,6 +343,12 @@ internal sealed class SelectionState
         if (Current is not null && current is null && kept.Count > 0)
         {
             current = kept[0];
+        }
+
+        // Otherwise the row that took its place becomes current, or the last row when it was last.
+        if (Current is not null && current is null && currentAt >= 0 && view.Count > 0)
+        {
+            current = Resolve(view[Math.Min(currentAt, view.Count - 1)]);
         }
 
         Apply(kept, current, anchor, focus);

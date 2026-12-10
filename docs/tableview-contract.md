@@ -788,7 +788,10 @@ state projections; expensive consumers use `PrepareSelection`.
 If an update removes an item or makes it non-interactive, the table prunes the
 effective selection/current item atomically. If that removes the current item
 while selected items remain, the first retained selected item in current visual
-order becomes current; otherwise current becomes `null`. The table raises at
+order becomes current. Otherwise the row that took its place becomes current, or
+the last row when the current row was last, as in Explorer; current becomes
+`null` when the list is empty, is a different list, or that row is not
+interactive. The table raises at
 most one `SelectionChanged` event. Source reordering and header sorting do
 not raise that event when the exposed selected/current packet is unchanged.
 
@@ -1342,6 +1345,14 @@ at these times:
   of another kind runs; and in a column that a fill made narrower than its fit,
   which a fill would only narrow again. A column that its last fit found empty,
   or that no fit measured, fills for its first cut.
+
+A fill measures only the rows the list has drawn. At startup it can run while
+the list holds its rows but has drawn none or a few, and then it fits the
+headers alone. So a fill that measured fewer rows than the table has room for
+runs once more, in the next layout, by which the list has drawn them. Room
+counts whole rows of the tallest row measured, so a fill that measured every
+row on screen runs once. It repeats only once, so a list that never draws its
+rows costs one fill more, not a fill at every layout.
 
 A sort command, such rows and a list the person chose replace what the screen
 shows, so a fill then moves nothing the person did not already change. Without

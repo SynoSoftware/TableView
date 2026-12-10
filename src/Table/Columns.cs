@@ -483,6 +483,47 @@ public sealed partial class Table
     private bool _filledEmpty;
 
     /// <summary>
+    /// The fill now waiting in the next layout repeats one that measured too few rows, so it does
+    /// not repeat itself (section 10).
+    /// </summary>
+    private bool _fillRepeats;
+
+    /// <summary>
+    /// Whether the fill that just ran measured fewer rows than the table has room for. A fill
+    /// measures only the rows drawn at that moment, and one that ran before the list drew the
+    /// view's rows fitted the headers and a few rows alone. Room is counted in whole rows of the
+    /// tallest row measured, so a fill that measured every row on screen missed none.
+    /// </summary>
+    private bool MeasuredTooFewRows()
+    {
+        // A rows area with no height draws no row, so nothing more would be measured.
+        if (_surface is not { ActualHeight: > 0 } surface)
+            return false;
+        int measured = 0;
+        double rowHeight = 0;
+        foreach (CellsPanel panel in RealizedPanels(fitting: true))
+        {
+            if (ReferenceEquals(panel, _headerStrip?.Panel))
+                continue;
+            measured++;
+            // The row's own container, because the list's ContainerFromItem answers from the
+            // instance it recorded, which a publish replaces (see RebindRows).
+            DependencyObject? row = panel;
+            while (row is not null and not Microsoft.UI.Xaml.Controls.Primitives.SelectorItem)
+                row = VisualTreeHelper.GetParent(row);
+            if (row is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem container)
+                rowHeight = Math.Max(rowHeight, container.ActualHeight);
+        }
+
+        if (measured == 0)
+            return true;
+        if (rowHeight <= 0)
+            return false;
+        int room = (int)Math.Floor(surface.ActualHeight / rowHeight);
+        return measured < Math.Min(View.Count, room);
+    }
+
+    /// <summary>
     /// Section 10: the table fills its width by itself at the times that section lists. It is
     /// saved with the layout, and the header menu switches it.
     /// </summary>
@@ -544,6 +585,15 @@ public sealed partial class Table
         // Automatic fills do not save layout: widths belong to this instance.
         FitWidth(notify: false);
         _filledEmpty = View.Count == 0;
+        // The list draws the rows it holds over the next layouts, so a fill that ran first
+        // measured the headers and a few rows alone; once is enough for the list to draw them.
+        bool repeat = !_filledEmpty && !_fillRepeats && MeasuredTooFewRows();
+        _fillRepeats = repeat;
+        if (repeat)
+        {
+            QueueFill();
+            InvalidateMeasure();
+        }
     }
 
     /// <summary>

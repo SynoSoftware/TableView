@@ -394,9 +394,9 @@ public class FeatureProofTests
 
             Proof.Call(h.Table, "DispatchClick");
             Assert.AreSame(
-                replacement,
+                replacement ?? h.Rows[1],
                 h.Table.Selection.Current,
-                "A release uses the current row instance, or keeps a removed row cleared."
+                "A release uses the current row instance; after a removal the row that took its place is current."
             );
             Assert.AreEqual(replace ? 1 : 0, h.Table.Selection.Items.Count);
             if (replacement is not null)
