@@ -569,7 +569,7 @@ public class SelectionTests
         });
 
     private static string[] ViewKeys(SelectionHarness h) =>
-        h.Surface().Items.Cast<Row>().Select(row => row.Key).ToArray();
+        h.Surface().Items.Select(TableHarness.RowOf).Cast<Row>().Select(row => row.Key).ToArray();
 
     private static bool IsHeld(SelectionHarness h, Row row) =>
         (bool)Proof.Call(h.Table, "IsHeld", row)!;

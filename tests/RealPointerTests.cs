@@ -192,7 +192,7 @@ public class RealPointerTests
             h.Table.ReorderRequested += (_, e) => requests.Add(e);
             Mouse mouse = await Mouse.CreateAsync(h);
 
-            double rowHeight = ((FrameworkElement)h.Surface().ContainerFromItem(h[0])).ActualHeight;
+            double rowHeight = ((FrameworkElement)h.Surface().RowContainer(h[0])).ActualHeight;
 
             await mouse.PressBesideRowAsync(h, 1);
             Assert.AreEqual(0, h.SelectedKeys().Length, "a press on empty surface selects nothing");
@@ -223,7 +223,7 @@ public class RealPointerTests
             h.Table.ReorderRequested += (_, e) => requests.Add(e);
             Mouse mouse = await Mouse.CreateAsync(h);
 
-            double rowHeight = ((FrameworkElement)h.Surface().ContainerFromItem(h[0])).ActualHeight;
+            double rowHeight = ((FrameworkElement)h.Surface().RowContainer(h[0])).ActualHeight;
 
             await mouse.PressRowAsync(h, 1);
             CollectionAssert.AreEqual(
@@ -311,7 +311,7 @@ public class RealPointerTests
         )
         {
             h.Table.UpdateLayout();
-            FrameworkElement container = (FrameworkElement)h.Surface().ContainerFromItem(h[row]);
+            FrameworkElement container = (FrameworkElement)h.Surface().RowContainer(h[row]);
             Point centre = ScreenPointOf(
                 container,
                 new Point(container.ActualWidth / 2, container.ActualHeight / 2)
@@ -349,7 +349,7 @@ public class RealPointerTests
         {
             h.Table.UpdateLayout();
             ListView list = h.Surface();
-            FrameworkElement container = (FrameworkElement)list.ContainerFromItem(h[row]);
+            FrameworkElement container = (FrameworkElement)list.RowContainer(h[row]);
             Point beside = container
                 .TransformToVisual(list)
                 .TransformPoint(new Point(container.ActualWidth + 20, container.ActualHeight / 2));

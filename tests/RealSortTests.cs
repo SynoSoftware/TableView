@@ -139,6 +139,8 @@ public class RealSortTests
 
     private static string[] ViewKeys(Table table) =>
         ((IEnumerable)Proof.Descendant<ListView>(table)!.ItemsSource)
+            .Cast<object>()
+            .Select(TableHarness.RowOf)
             .Cast<SortRow>()
             .Select(r => r.Key)
             .ToArray();

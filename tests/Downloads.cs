@@ -170,6 +170,8 @@ internal static class Downloads
     {
         ListView list = Proof.Descendant<ListView>(table)!;
         return ((System.Collections.IEnumerable)list.ItemsSource!)
+            .Cast<object>()
+            .Select(TableHarness.RowOf)
             .Cast<Download>()
             .Select(r => r.Name)
             .ToArray();

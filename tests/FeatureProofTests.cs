@@ -235,7 +235,7 @@ public class FeatureProofTests
 
             Assert.AreEqual(Visibility.Collapsed, overlay.Visibility, "idle: no rectangle");
 
-            double rowHeight = ((FrameworkElement)list.ContainerFromItem(h[0])).ActualHeight;
+            double rowHeight = ((FrameworkElement)list.RowContainer(h[0])).ActualHeight;
             Proof.Note($"F09 realized row height = {rowHeight}");
 
             Gesture.PressEmpty(h, new Point(10, rowHeight * 4.5));
@@ -323,7 +323,7 @@ public class FeatureProofTests
         {
             SelectionHarness h = await SelectionHarness.LoadAsync(6, height: 400, ordered: true);
             ListView list = h.Surface();
-            double rowHeight = ((FrameworkElement)list.ContainerFromItem(h[0])).ActualHeight;
+            double rowHeight = ((FrameworkElement)list.RowContainer(h[0])).ActualHeight;
             h.Click(h[0]);
             h.Click(h[1], shift: true);
 
@@ -421,7 +421,7 @@ public class FeatureProofTests
             h.Table.ItemContextRequested += (_, e) => requests.Add(e);
 
             // A request on an unselected row replaces the selection with it.
-            FrameworkElement container = (FrameworkElement)list.ContainerFromItem(h[5]);
+            FrameworkElement container = (FrameworkElement)list.RowContainer(h[5]);
             Assert.IsTrue(
                 (bool)
                     Proof.Call(
@@ -451,7 +451,7 @@ public class FeatureProofTests
                 h.Table,
                 "RequestRowContext",
                 h[2],
-                (FrameworkElement)list.ContainerFromItem(h[2]),
+                (FrameworkElement)list.RowContainer(h[2]),
                 (Point?)null
             );
 
@@ -481,7 +481,7 @@ public class FeatureProofTests
             int requests = 0;
             h.Table.ItemContextRequested += (_, _) => requests++;
 
-            FrameworkElement container = (FrameworkElement)h.Surface().ContainerFromItem(h[3]);
+            FrameworkElement container = (FrameworkElement)h.Surface().RowContainer(h[3]);
             bool handled = (bool)
                 Proof.Call(h.Table, "RequestRowContext", h[3], container, (Point?)null)!;
 
@@ -679,7 +679,7 @@ public class FeatureProofTests
             ColumnLayout unsorted = h.Table.Layout;
             h.Table.Layout = unsorted with { SortColumnId = "b" };
             await h.Table.ViewReady;
-            Assert.AreEqual("k5", ((Row)list.Items[0]).Key, "and the view runs by b");
+            Assert.AreEqual("k5", ((Row)TableHarness.RowOf(list.Items[0])!).Key, "and the view runs by b");
 
             SetVisibility(h.Table, "b", false);
             await h.Table.ViewReady;
@@ -688,11 +688,11 @@ public class FeatureProofTests
             Proof.Note(
                 $"F11 after hiding the sorted column: kind={change} "
                     + $"sort={h.Table.Layout.SortColumnId ?? "none"} "
-                    + $"first row={((Row)list.Items[0]).Key}"
+                    + $"first row={((Row)TableHarness.RowOf(list.Items[0])!).Key}"
             );
             Assert.AreEqual(LayoutChange.Visibility, change);
             Assert.IsNull(h.Table.Layout.SortColumnId, "the one change leaves no sort behind");
-            Assert.AreEqual("k0", ((Row)list.Items[0]).Key, "the view is back in natural order");
+            Assert.AreEqual("k0", ((Row)TableHarness.RowOf(list.Items[0])!).Key, "the view is back in natural order");
             Assert.IsTrue(
                 (bool)Proof.Call(h.Table, "CanStartDrag", h[2])!,
                 "the drag remains available"
@@ -707,7 +707,7 @@ public class FeatureProofTests
             };
             await h.Table.ViewReady;
             Assert.IsNull(h.Table.Layout.SortColumnId, "a sort on a hidden column is refused");
-            Assert.AreEqual("k0", ((Row)list.Items[0]).Key);
+            Assert.AreEqual("k0", ((Row)TableHarness.RowOf(list.Items[0])!).Key);
         });
 
     /// <summary>
@@ -733,10 +733,10 @@ public class FeatureProofTests
             h.Table.UpdateLayout();
             Proof.Note(
                 $"F11 scrolled to {scroller.VerticalOffset:0} of {scroller.ScrollableHeight:0}; "
-                    + $"container for k2 = {(list.ContainerFromItem(h[2]) is null ? "gone" : "kept")}"
+                    + $"container for k2 = {(list.RowContainer(h[2]) is null ? "gone" : "kept")}"
             );
             Assert.IsNull(
-                list.ContainerFromItem(h[2]),
+                list.RowContainer(h[2]),
                 "the selected rows left the realized range"
             );
             CollectionAssert.AreEqual(
@@ -749,7 +749,7 @@ public class FeatureProofTests
             h.Table.UpdateLayout();
             // A jump realizes the viewport at once and the rows past it over the next frames.
             await TableHarness.WaitUntilAsync(
-                () => list.ContainerFromItem(h[6]) is not null,
+                () => list.RowContainer(h[6]) is not null,
                 "the selected rows to be given containers again"
             );
             CollectionAssert.AreEqual(new[] { "k2", "k3", "k4", "k5", "k6" }, h.SelectedKeys());
@@ -758,7 +758,7 @@ public class FeatureProofTests
                 h.ContainerSelectedKeys(),
                 "and the containers they were given again show it"
             );
-            Assert.IsTrue(((ListViewItem)list.ContainerFromItem(h[4])).IsSelected);
+            Assert.IsTrue(((ListViewItem)list.RowContainer(h[4])).IsSelected);
         });
 
     // ================================================================ F12 row activation
@@ -797,7 +797,7 @@ public class FeatureProofTests
             // The hit test both activation paths use to resolve their row, over a realized
             // container and over the passive cells panel inside it.
             ListView list = h.Surface();
-            DependencyObject container = (DependencyObject)list.ContainerFromItem(h[3]);
+            DependencyObject container = (DependencyObject)list.RowContainer(h[3]);
             DependencyObject cells = Proof.Descendant<CellsPanel>(container)!;
             Proof.Note($"F12 hit test: container={h.HitTest(container)} cells={h.HitTest(cells)}");
             Assert.AreEqual("Row", h.HitTest(container));

@@ -15,7 +15,7 @@ public class AutomationTests
         {
             var h = await SelectionHarness.LoadAsync(300);
             var list = h.Surface();
-            Assert.IsNull(list.ContainerFromItem(h[299]));
+            Assert.IsNull(list.RowContainer(h[299]));
             var parent = (ItemsControlAutomationPeer)
                 FrameworkElementAutomationPeer.CreatePeerForElement(list);
             var peer = parent.CreateItemAutomationPeer(h[299]);

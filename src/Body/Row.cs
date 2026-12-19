@@ -51,7 +51,7 @@ public sealed partial class Row : ContentControl
         }
 
         _applied = null;
-        UpdateStates(DataContext, useTransitions: false);
+        UpdateStates(Placement.RowOf(DataContext), useTransitions: false);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -67,7 +67,7 @@ public sealed partial class Row : ContentControl
             _owner.RowVisualsChanged += OnVisualsChanged;
         }
 
-        UpdateStates(DataContext, useTransitions: false);
+        UpdateStates(Placement.RowOf(DataContext), useTransitions: false);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -87,10 +87,13 @@ public sealed partial class Row : ContentControl
         _owner = null;
     }
 
-    /// <summary>A recycled container gets a new row item and must repaint before it is shown.</summary>
+    /// <summary>
+    /// A recycled container gets a new row item and must repaint before it is shown. The list sets
+    /// the container's content to the placement it gave out; the cells show its row.
+    /// </summary>
     private void OnItemChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        object? item = args.NewValue;
+        object? item = Placement.RowOf(args.NewValue);
         if (Content is CellsPanel cells)
         {
             cells.ShowItem(item);
@@ -100,7 +103,7 @@ public sealed partial class Row : ContentControl
     }
 
     private void OnVisualsChanged(object? sender, EventArgs e) =>
-        UpdateStates(DataContext, useTransitions: true);
+        UpdateStates(Placement.RowOf(DataContext), useTransitions: true);
 
     /// <summary>
     /// This control paints the drag cue and the dimming of a held row; selection and keyboard focus

@@ -108,7 +108,7 @@ public class RealKeyboardTests
             await PressAsync(injector, VirtualKey.Down);
             Assert.AreEqual("k1", h.CurrentKey());
 
-            ListViewItem container = (ListViewItem)h.Surface().ContainerFromItem(h[3]);
+            ListViewItem container = (ListViewItem)h.Surface().RowContainer(h[3]);
             TextBox editor =
                 Proof.Descendant<TextBox>(container)
                 ?? throw new AssertFailedException("The cell editor was not realized.");
@@ -132,7 +132,7 @@ public class RealKeyboardTests
     private static void FocusRow(SelectionHarness h, int index)
     {
         h.Table.UpdateLayout();
-        ListViewItem container = (ListViewItem)h.Surface().ContainerFromItem(h[index]);
+        ListViewItem container = (ListViewItem)h.Surface().RowContainer(h[index]);
         Assert.IsTrue(container.Focus(FocusState.Keyboard));
     }
 

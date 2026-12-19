@@ -395,39 +395,88 @@ public sealed partial class Table
     /// </summary>
     private DispatcherQueueTimer? _fillDelay;
 
+    /// <summary>
+    /// The waiting fill is a sort command's, which fills only for a cut it can show
+    /// (<see cref="DelayFillAfterSort"/>). A list, a cut or anything else that waits fills.
+    /// </summary>
+    private bool _fillOnlyIfCut;
+
     private void DelayFill()
+    {
+        StartFillDelay(FillWait);
+        _fillOnlyIfCut = false;
+    }
+
+    /// <summary>
+    /// Section 10: a sort command can bring longer values onto the screen, but most new orders
+    /// fit, and a fill in the layout that shows the order made each click wait for it: about
+    /// 200 ms of a 500 ms click with 79 torrents on 17 December 2026. So the table waits until
+    /// the person has stopped sorting for a second, then fills only when a row it fits cuts a
+    /// value off in a column the fill can widen. A run of clicks fills at most once.
+    /// </summary>
+    private void DelayFillAfterSort()
+    {
+        bool fillWaits = _fillDelay?.IsRunning == true && !_fillOnlyIfCut;
+        StartFillDelay(TimeSpan.FromSeconds(1));
+        _fillOnlyIfCut = !fillWaits;
+    }
+
+    /// <summary>How long a fill waits after the change that asks for it, unless a sort asked.</summary>
+    private static readonly TimeSpan FillWait = TimeSpan.FromMilliseconds(300);
+
+    private void StartFillDelay(TimeSpan interval)
     {
         if (_fillDelay is null)
         {
             _fillDelay = DispatcherQueue.CreateTimer();
             _fillDelay.IsRepeating = false;
-            _fillDelay.Interval = TimeSpan.FromMilliseconds(300);
             _fillDelay.Tick += (_, _) => OnFillDue();
         }
 
         _fillDelay.Stop();
+        _fillDelay.Interval = interval;
         _fillDelay.Start();
     }
 
     /// <summary>
     /// The wait ended. A preparation in flight may bring the next list, and a fill now would run
     /// in the layout that shows it, which is the cost the wait avoids; a header gesture holds the
-    /// geometry it read at the press. Either one waits again. An empty list is not filled: the
-    /// fit would find only the headers and move the columns under the empty-list text, so the
-    /// next list the person stays on fills instead.
+    /// geometry it read at the press. Either one waits the same wait again. An empty list is not
+    /// filled: the fit would find only the headers and move the columns under the empty-list
+    /// text, so the next list the person stays on fills instead.
     /// </summary>
     private void OnFillDue()
     {
         if (_preparingView || _headerStrip?.HasGesture == true)
         {
-            DelayFill();
+            StartFillDelay(_fillDelay?.Interval ?? FillWait);
             return;
         }
 
-        if (View.Count > 0)
+        if (View.Count == 0)
         {
-            FillViewport();
+            return;
         }
+
+        if (_fillOnlyIfCut && !ShowsCutAFillCanShow())
+        {
+            return;
+        }
+
+        FillViewport();
+    }
+
+    private bool ShowsCutAFillCanShow()
+    {
+        foreach (CellsPanel panel in RealizedPanels(fitting: true))
+        {
+            if (panel.ShowsCut(FillCanShowCut))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -438,29 +487,34 @@ public sealed partial class Table
 
     /// <summary>
     /// Section 10: a cell of <paramref name="panel"/>'s row started to cut off a longer value in
-    /// this column. It fills after the delay when the fill can show the value: the row is one a
-    /// fit measures, no width the person set is in force, and the column is at least as wide as
-    /// its last fit, or that fit found it empty or never measured it. A column a fill made
-    /// narrower than its fit stays, because a fill would only narrow it again.
+    /// this column. It fills after the delay when the row is one a fit measures and a fill can
+    /// show the value.
     /// </summary>
     internal void FillAfterCut(CellsPanel panel, Column column)
     {
-        if (
-            IsAutomaticFillEnabled
-            && !_personSized
-            && EffectiveLayout.Find(column) is EffectiveColumn effective
-            && (
-                !_fittedWidths.TryGetValue(effective, out double fitted)
-                || _emptyColumns.Contains(effective)
-                // Half a DIP absorbs the floating-point error of the fill's scaling.
-                || effective.Width + 0.5 >= fitted
-            )
-            && RealizedPanels(fitting: true).Contains(panel)
-        )
+        if (FillCanShowCut(column) && RealizedPanels(fitting: true).Contains(panel))
         {
             DelayFill();
         }
     }
+
+    /// <summary>
+    /// Whether a fill can show a value cut off in this column: automatic fill is on, no width the
+    /// person set is in force, and the column is at least as wide as its last fit, or that fit
+    /// found it empty or never measured it. A column a fill made narrower than its fit stays,
+    /// because a fill would only narrow it again; a column that cannot shrink is never narrower
+    /// than its fit.
+    /// </summary>
+    private bool FillCanShowCut(Column column) =>
+        IsAutomaticFillEnabled
+        && !_personSized
+        && EffectiveLayout.Find(column) is EffectiveColumn effective
+        && (
+            !_fittedWidths.TryGetValue(effective, out double fitted)
+            || _emptyColumns.Contains(effective)
+            // Half a DIP absorbs the floating-point error of the fill's scaling.
+            || effective.Width + 0.5 >= fitted
+        );
 
     /// <summary>
     /// Section 10: the width the person dragged a column to. A fill still waiting would undo it,
@@ -940,7 +994,7 @@ public sealed partial class Table
                 && FindDescendant<CellsPanel>(container) is CellsPanel panel
                 && (
                     !fitting
-                    || (index < View.Count && ReferenceEquals(panel.DataContext, View[index]))
+                    || (index < View.Count && ReferenceEquals(Body.Placement.RowOf(panel.DataContext), View[index]))
                 )
             )
             {

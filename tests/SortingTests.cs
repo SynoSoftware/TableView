@@ -3,6 +3,8 @@ using System.Collections.ObjectModel;
 using System.Reflection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -202,7 +204,7 @@ public class SortingTests
             ListView list = Proof.Descendant<ListView>(table)!;
             CollectionAssert.AreEqual(
                 new[] { "k3", "k2", "k1" },
-                ((IEnumerable)list.ItemsSource).Cast<Row>().Select(row => row.Key).ToArray()
+                ((IEnumerable)list.ItemsSource).Cast<object>().Select(TableHarness.RowOf).Cast<Row>().Select(row => row.Key).ToArray()
             );
             Assert.AreSame(rows[1], table.Selection.Current);
             Assert.AreEqual(1, selections);
@@ -231,7 +233,7 @@ public class SortingTests
             ListView list = Proof.Descendant<ListView>(table)!;
             CollectionAssert.AreEqual(
                 expected,
-                ((IEnumerable)list.ItemsSource).Cast<SortRow>().Select(row => row.Key).ToArray()
+                ((IEnumerable)list.ItemsSource).Cast<object>().Select(TableHarness.RowOf).Cast<SortRow>().Select(row => row.Key).ToArray()
             );
         });
 
@@ -627,8 +629,97 @@ public class SortingTests
             await h.Table.ViewReady;
 
             Assert.AreSame(before, surface.ContainerFromIndex(1), "the row keeps its container");
-            Assert.AreSame(replacement, ((ContentControl)before).Content, "the container shows the new instance");
+            Assert.AreSame(replacement, TableHarness.RowOf(((ContentControl)before).Content), "the container shows the new instance");
         });
+
+    /// <summary>
+    /// Section 5.3: a sort command shows its new order in the containers the list already holds,
+    /// without a notice. Each container then shows the row at its position and draws that row's
+    /// selection, and each records an item no other container records, so after a later insert
+    /// and a scroll, UI Automation still selects the row a container shows.
+    /// </summary>
+    [TestMethod]
+    public Task ASortCommandShowsTheNewOrderInTheContainersTheListHolds() =>
+        TestHost.RunAsync(async () =>
+        {
+            SortHarness h = await SortHarness.LoadAsync(Enumerable.Range(0, 60).ToArray());
+            ListView surface = h.Surface();
+            h.Table.Selection = new Selection([h.Rows[1], h.Rows[3]], h.Rows[3]);
+            h.Table.UpdateLayout();
+            int[] held = HeldIndices(surface, 60);
+            DependencyObject[] before = held.Select(surface.ContainerFromIndex).ToArray();
+
+            h.Table.Sort = new Sort(h.Table.Columns[0], SortDirection.Descending);
+            await h.Table.ViewReady;
+            h.Table.UpdateLayout();
+
+            CollectionAssert.AreEqual(
+                before,
+                held.Select(surface.ContainerFromIndex).ToArray(),
+                "the sort kept every container at its position"
+            );
+            // The rows off screen take the new order after the frame that shows the screen.
+            await TableHarness.WaitUntilAsync(
+                () => !Proof.Field<bool>(h.Table, "_rebinding"),
+                "the rows off screen to show the new order"
+            );
+            AssertEachContainerShowsItsOwnRow(h, surface);
+
+            h.Rows.Add(new SortRow("arrival", 58));
+            await h.Table.ViewReady;
+            ScrollViewer scroller = (ScrollViewer)Proof.Call(h.Table, "InnerScrollViewer")!;
+            double rowHeight = ((FrameworkElement)surface.ContainerFromIndex(0)).ActualHeight;
+            scroller.ChangeView(null, 10 * rowHeight, null, disableAnimation: true);
+            h.Table.UpdateLayout();
+            // The list fills the containers a scroll realizes in a later phase.
+            await TableHarness.WaitUntilAsync(
+                () => HeldIndices(surface, h.Rows.Count).All(index =>
+                    TableHarness.RowOf(((ContentControl)surface.ContainerFromIndex(index)).Content)
+                        is SortRow row && row.Key == h.ViewKeys()[index]),
+                "the list to fill the containers the scroll realized"
+            );
+            AssertEachContainerShowsItsOwnRow(h, surface);
+
+            ItemsControlAutomationPeer list = (ItemsControlAutomationPeer)
+                FrameworkElementAutomationPeer.CreatePeerForElement(surface);
+            foreach (int index in HeldIndices(surface, h.Rows.Count))
+            {
+                var container = (ListViewItem)surface.ContainerFromIndex(index);
+                var select = (ISelectionItemProvider)list
+                    .CreateItemAutomationPeer(surface.ItemFromContainer(container))
+                    .GetPattern(PatternInterface.SelectionItem);
+                select.Select();
+                Assert.AreSame(
+                    TableHarness.RowOf(container.Content),
+                    h.Table.Selection.Current,
+                    $"automation selected the row the container at {index} shows"
+                );
+            }
+        });
+
+    private static int[] HeldIndices(ListView surface, int count) =>
+        Enumerable.Range(0, count).Where(index => surface.ContainerFromIndex(index) is not null).ToArray();
+
+    private static void AssertEachContainerShowsItsOwnRow(SortHarness h, ListView surface)
+    {
+        string[] keys = h.ViewKeys();
+        HashSet<object> recorded = new(ReferenceEqualityComparer.Instance);
+        foreach (int index in HeldIndices(surface, keys.Length))
+        {
+            var container = (ListViewItem)surface.ContainerFromIndex(index);
+            var row = (SortRow)TableHarness.RowOf(container.Content)!;
+            Assert.AreEqual(keys[index], row.Key, $"the container at {index} shows the row there");
+            Assert.AreEqual(
+                h.Table.Selection.Items.Contains(row),
+                container.IsSelected,
+                $"the container at {index} draws its row's selection"
+            );
+            Assert.IsTrue(
+                recorded.Add(surface.ItemFromContainer(container)),
+                $"the container at {index} records an item no other container records"
+            );
+        }
+    }
 
     private static void Hourly(Table table)
     {
@@ -957,7 +1048,7 @@ internal sealed class SortHarness
 
     /// <summary>The private view the row surface actually shows, in visual order.</summary>
     internal string[] ViewKeys() =>
-        ((IEnumerable)Surface().ItemsSource).Cast<SortRow>().Select(r => r.Key).ToArray();
+        ((IEnumerable)Surface().ItemsSource).Cast<object>().Select(TableHarness.RowOf).Cast<SortRow>().Select(r => r.Key).ToArray();
 
     internal Header.Cell Cell(int visibleIndex) => (Header.Cell)Panel().Children[visibleIndex];
 

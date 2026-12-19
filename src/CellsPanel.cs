@@ -19,6 +19,9 @@ public sealed partial class CellsPanel : Panel
     // Row cells whose template is not built yet, with their columns; see WatchCuts.
     private readonly Dictionary<ContentPresenter, Column> _unwatched = [];
 
+    // The text blocks WatchCuts found, with their columns, for ShowsCut.
+    private readonly List<(TextBlock Text, Column Column)> _watched = [];
+
     // The row the last arrange laid out, and whether that arrange showed it for the first time;
     // see WatchCuts.
     private object? _arrangedRow;
@@ -167,6 +170,9 @@ public sealed partial class CellsPanel : Panel
                     _unwatched.Remove(removed);
                 }
 
+                Column hidden = _cells[i].Column.Column;
+                _watched.RemoveAll(watched => ReferenceEquals(watched.Column, hidden));
+
                 _cells.RemoveAt(i);
                 Children.RemoveAt(i);
             }
@@ -253,7 +259,7 @@ public sealed partial class CellsPanel : Panel
             HorizontalContentAlignment = column.CellAlignment,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             Padding = padding,
-            Content = DataContext,
+            Content = Body.Placement.RowOf(DataContext),
         };
         _unwatched[presenter] = column;
         return _owner?.IsHierarchyColumn(column) == true
@@ -299,6 +305,7 @@ public sealed partial class CellsPanel : Panel
             DependencyObject child = VisualTreeHelper.GetChild(node, i);
             if (child is TextBlock text)
             {
+                _watched.Add((text, column));
                 text.IsTextTrimmedChanged += (_, _) =>
                 {
                     if (text.IsTextTrimmed && !_arrangedNewRow)
@@ -310,6 +317,38 @@ public sealed partial class CellsPanel : Panel
 
             WatchCuts(child, column);
         }
+    }
+
+    /// <summary>
+    /// Whether a text block of this row, or a header label, cuts its text off in a column that
+    /// <paramref name="fills"/> accepts. Section 10 asks it after a sort command: a row a sort
+    /// shows can already be cut, a cut that was there before raises no
+    /// <c>IsTextTrimmedChanged</c>, and the sort arrow can cut the sorted column's label.
+    /// </summary>
+    internal bool ShowsCut(Predicate<Column> fills)
+    {
+        if (_isHeader)
+        {
+            foreach (var (_, cell) in _cells)
+            {
+                if (cell is Header.Cell { Column: Column column, CutsLabel: true } && fills(column))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        foreach (var (text, column) in _watched)
+        {
+            if (text.IsTextTrimmed && fills(column))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -329,7 +368,7 @@ public sealed partial class CellsPanel : Panel
             return;
         }
 
-        ShowItem(child, DataContext);
+        ShowItem(child, Body.Placement.RowOf(DataContext));
     }
 
     /// <summary>
@@ -406,8 +445,9 @@ public sealed partial class CellsPanel : Panel
 
         IReadOnlyList<VisibleColumn> visible = _layout.VisibleColumns;
         RequireOneCellPerColumn(visible.Count);
-        _arrangedNewRow = !ReferenceEquals(_arrangedRow, DataContext);
-        _arrangedRow = DataContext;
+        object? row = Body.Placement.RowOf(DataContext);
+        _arrangedNewRow = !ReferenceEquals(_arrangedRow, row);
+        _arrangedRow = row;
 
         for (int i = 0; i < visible.Count; i++)
         {

@@ -399,48 +399,72 @@ public class ColumnFitTests
         });
 
     /// <summary>
-    /// A sort command fills for the order it shows. A re-sort of live values under the same sort
-    /// does not: a fill at every update would move the columns every few seconds.
+    /// A sort command fills once the person stops sorting, and only when the order it shows cuts
+    /// a value off: each fill in the click's layout made the click wait. A re-sort of live values
+    /// under the same sort does not fill: a fill at every update would move the columns every few
+    /// seconds.
     /// </summary>
     [TestMethod]
-    public Task ASortFillsAndALiveReSortDoesNot() =>
+    public Task ASortFillsOnlyForACutAndALiveReSortDoesNot() =>
         TestHost.RunAsync(async () =>
         {
-            Column a = Column("a", 200);
+            Column a = TestData.Column("a", 200);
+            a.MinWidth = 10;
             a.CanGrow = false;
+            a.CellTemplate = TextTemplate;
             Column b = Column("b", 150);
             b.CellTemplate = EmptyTemplate;
             Table table = Build(a, b);
-            table.Schema<FitRow>().SortKey(a, row => row.CellWidth);
+            table.Schema<TextRow>().SortKey(a, row => row.Text.Length);
             table.SortInterval = TimeSpan.Zero;
-            List<FitRow> rows = Rows(20, 100);
-            rows[19].CellWidth = 400;
+            List<TextRow> rows = Enumerable
+                .Range(0, 20)
+                .Select(_ => new TextRow { Text = "7 B/s" })
+                .ToList();
+            rows[19].Text = "144.5 KB/s and a much longer tail";
             table.ItemsSource = rows;
             await TableHarness.LoadAsync(table);
             await SettleAsync(table);
-            Assert.AreEqual(100 + Inset(table), TableHarness.EffectiveWidth(table, "a"), 0.001);
+            double fitted = TableHarness.EffectiveWidth(table, "a");
 
             table.Sort = new Sort(a, SortDirection.Descending);
             await SettleAsync(table);
 
             Assert.AreEqual(
-                400 + Inset(table),
+                fitted,
                 TableHarness.EffectiveWidth(table, "a"),
                 0.001,
-                "the sort brought the wide row on screen and filled"
+                "the layout that shows the order fills nothing"
             );
+            Assert.IsTrue(FillWaits(table), "the order cut the long value off, so a fill waits");
+            Proof.Call(table, "OnFillDue");
+            table.UpdateLayout();
+            double filled = TableHarness.EffectiveWidth(table, "a");
+            Assert.IsTrue(filled > fitted + 50, "the wait ended and the fill showed the long value");
 
-            rows[19].CellWidth = 50;
+            rows[19].Text = "1";
             table.RefreshView(new object[] { rows[19] });
             await SettleAsync(table);
 
             Assert.AreEqual(
-                400 + Inset(table),
+                filled,
                 TableHarness.EffectiveWidth(table, "a"),
                 0.001,
-                "the re-sort took the wide row away and resized nothing"
+                "the re-sort took the long row away and resized nothing"
             );
             Assert.IsFalse(FillWaits(table), "the re-sort waits for no fill");
+
+            table.Sort = new Sort(a, SortDirection.Ascending);
+            await SettleAsync(table);
+            Proof.Call(table, "OnFillDue");
+            table.UpdateLayout();
+
+            Assert.AreEqual(
+                filled,
+                TableHarness.EffectiveWidth(table, "a"),
+                0.001,
+                "an order that cuts nothing off fills nothing"
+            );
         });
 
     [TestMethod]

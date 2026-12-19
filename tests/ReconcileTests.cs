@@ -229,10 +229,10 @@ public class ReconcileTests
         BindableVectorChangedEventHandler check = (_, _) =>
         {
             HashSet<object> seen = new(ReferenceEqualityComparer.Instance);
-            foreach (object row in live)
+            foreach (object item in live)
             {
                 Assert.IsTrue(
-                    seen.Add(row),
+                    seen.Add(TableHarness.RowOf(item)!),
                     "a row was in the view twice while the list was watching"
                 );
             }
@@ -246,10 +246,35 @@ public class ReconcileTests
         CollectionAssert.AreEqual(snapshot, Rows(view), "the view is the snapshot");
     }
 
+    /// <summary>
+    /// Section 5.3: a sort command's order reaches the list without a notice, and a live re-sort
+    /// to the same order is told, so the list animates it.
+    /// </summary>
+    [TestMethod]
+    public void ASortCommandFlipsAndALiveReSortIsTold()
+    {
+        object[] rows = Rows(60);
+        object[] reversed = Enumerable.Reverse(rows).ToArray();
+        int[] realized = Enumerable.Range(0, 16).ToArray();
+
+        object command = NewView(rows);
+        Watcher commandWatch = new(command);
+        Reconcile(command, reversed, realized, sortCommand: true);
+        Assert.AreEqual(0, commandWatch.Notifications, "a sort command tells the list nothing");
+        CollectionAssert.AreEqual(reversed, Rows(command), "the view is the new order");
+
+        object live = NewView(rows);
+        Watcher liveWatch = new(live);
+        Reconcile(live, reversed, realized);
+        Assert.IsTrue(liveWatch.Notifications > 0, "a live re-sort is told");
+        CollectionAssert.AreEqual(reversed, Rows(live), "the view is the new order");
+    }
+
     private static object[] Rows(int count) =>
         Enumerable.Range(0, count).Select(_ => new object()).ToArray();
 
-    private static object[] Rows(object view) => ((IList)view).Cast<object>().ToArray();
+    private static object[] Rows(object view) =>
+        ((IList)view).Cast<object>().Select(item => TableHarness.RowOf(item)!).ToArray();
 
     private static object NewView(IEnumerable<object> rows)
     {
@@ -282,10 +307,11 @@ public class ReconcileTests
         object view,
         IReadOnlyList<object> snapshot,
         IReadOnlyList<int> realized,
-        IReadOnlySet<object>? pinned = null
+        IReadOnlySet<object>? pinned = null,
+        bool sortCommand = false
     )
     {
-        Apply(view, snapshot, realized, pinned);
+        Apply(view, snapshot, realized, pinned, sortCommand);
         CatchUp(view);
     }
 
@@ -297,7 +323,8 @@ public class ReconcileTests
         object view,
         IReadOnlyList<object> snapshot,
         IReadOnlyList<int> realized,
-        IReadOnlySet<object>? pinned = null
+        IReadOnlySet<object>? pinned = null,
+        bool sortCommand = false
     )
     {
         var rows = Rows(view);
@@ -332,6 +359,7 @@ public class ReconcileTests
             new Func<int, object>(slot => bySlot[slot]),
             screen,
             (pinned ?? new HashSet<object>()).Select(row => slots[row]).ToHashSet(),
+            sortCommand,
         };
         var changes = Task.Run(() =>
         {
@@ -360,7 +388,7 @@ public class ReconcileTests
 
         internal Watcher(object view)
         {
-            _shadow = ((IList)view).Cast<object>().ToList();
+            _shadow = Rows(view).ToList();
             ((IBindableObservableVector)view).VectorChanged += Apply;
         }
 
@@ -375,7 +403,7 @@ public class ReconcileTests
 
         internal void AssertListAgreesAt(IReadOnlyList<int> realized, object view)
         {
-            object[] rows = ((IList)view).Cast<object>().ToArray();
+            object[] rows = Rows(view);
             foreach (int index in realized)
             {
                 Assert.AreSame(
@@ -399,12 +427,12 @@ public class ReconcileTests
                     _shadow.RemoveAt(index);
                     break;
                 case CollectionChange.ItemInserted:
-                    object? read = ((IList)sender)[index];
+                    object? read = TableHarness.RowOf(((IList)sender)[index]);
                     Inserted.Add(read);
                     _shadow.Insert(index, read!);
                     break;
                 case CollectionChange.ItemChanged:
-                    _shadow[index] = ((IList)sender)[index]!;
+                    _shadow[index] = TableHarness.RowOf(((IList)sender)[index])!;
                     break;
                 default:
                     Assert.Fail(

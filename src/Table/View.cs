@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -144,15 +145,17 @@ public sealed partial class Table
     /// table finds rows and containers by view position instead: see <see cref="RowItem"/> and
     /// <see cref="RowContainer"/>. A container on a vacant position shows no row.
     /// </remarks>
-    /// <param name="below">
-    /// Positions from here on are left for <see cref="QueueRebind"/>; all are rebound when null.
+    /// <param name="first">The first position rebound now.</param>
+    /// <param name="end">
+    /// The position after the last one rebound now. Positions outside <paramref name="first"/> to
+    /// here are left for <see cref="QueueRebind"/>.
     /// </param>
-    private void RebindRows(int? below = null)
+    private void RebindRows(int first = 0, int end = int.MaxValue)
     {
         bool left = false;
         foreach (int index in RealizedIndices())
         {
-            if (index >= below)
+            if (index < first || index >= end)
             {
                 left = true;
                 continue;
@@ -161,7 +164,7 @@ public sealed partial class Table
             if (_surface?.ContainerFromIndex(index) is ContentControl container)
             {
                 object? row = index < View.Count ? View[index] : null;
-                if (!ReferenceEquals(container.Content, row))
+                if (!ReferenceEquals(Body.Placement.RowOf(container.Content), row))
                 {
                     container.Content = row;
                 }
@@ -174,20 +177,19 @@ public sealed partial class Table
         }
     }
 
-    /// <summary>Set while held containers below the screen wait for <see cref="RebindRows"/>.</summary>
+    /// <summary>Set while held containers off screen wait for <see cref="RebindRows"/>.</summary>
     private bool _rebinding;
 
     /// <summary>
-    /// Show the rows of a different list in the held containers below the screen at low priority,
-    /// after the layout that shows the screen, or at once when the rows start to scroll
-    /// (<see cref="OnRowsScrolling"/>).
+    /// Show a flip's rows in the held containers off screen at low priority, after the rows on
+    /// screen, or at once when the rows start to scroll (<see cref="OnRowsScrolling"/>).
     /// </summary>
     /// <remarks>
-    /// The list holds half a viewport of rows past each edge of the screen, and a different list
-    /// starts at the top, so about a third of the containers it holds after a switch are below the
-    /// screen. Showing a row costs every cell its content and a measure: in the 10 November trace
-    /// cell layout and fill took about 490 ms of a 3,159 ms click phase. Rows nobody sees wait,
-    /// and a click that switches again first drops them.
+    /// The list holds half a viewport of rows past each edge of the screen, so about a third of
+    /// the containers it holds after a switch or a sort are off screen. Showing a row costs every
+    /// cell its content and a measure: in the 10 November trace cell layout and fill took about
+    /// 490 ms of a 3,159 ms click phase. Rows nobody sees wait, and a click that switches again
+    /// first drops them.
     /// </remarks>
     private void QueueRebind()
     {
@@ -224,7 +226,7 @@ public sealed partial class Table
     /// <summary>The realized container of <paramref name="item"/>'s row, found by identity; see <see cref="RebindRows"/>.</summary>
     private DependencyObject? RowContainer(object item)
     {
-        int index = IndexInView(item);
+        int index = item is Body.Placement ? _view.IndexOf(item) : IndexInView(item);
         return index < 0 ? null : _surface?.ContainerFromIndex(index);
     }
 
@@ -235,7 +237,7 @@ public sealed partial class Table
     internal object? ShownRow(object generated) =>
         _surface?.ContainerFromItem(generated) is { } container
             ? RowItem(container)
-            : ResolveItem(generated);
+            : ResolveItem(generated is Body.Placement placement ? placement.Row : generated);
 
     /// <summary>
     /// The instance the list generated <paramref name="item"/>'s realized container for, which an
@@ -250,11 +252,14 @@ public sealed partial class Table
     {
         _realized = null;
         QueueRealized();
-        if (!args.InRecycleQueue)
+        if (args.InRecycleQueue)
         {
-            // One delegate for every container, so each registration reuses one native wrapper.
-            args.RegisterUpdateCallback(_showCurrent ??= ShowCurrent);
+            _view.Recycled(args.Item);
+            return;
         }
+
+        // One delegate for every container, so each registration reuses one native wrapper.
+        args.RegisterUpdateCallback(_showCurrent ??= ShowCurrent);
     }
 
     private Windows.Foundation.TypedEventHandler<ListViewBase, ContainerContentChangingEventArgs>? _showCurrent;
@@ -277,7 +282,7 @@ public sealed partial class Table
     private void ShowCurrent(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.ItemContainer is ContentControl container
-            && RowItem(container) is { } current && !ReferenceEquals(current, container.Content))
+            && RowItem(container) is { } current && !ReferenceEquals(current, Body.Placement.RowOf(container.Content)))
         {
             container.Content = current;
         }
@@ -301,7 +306,13 @@ public sealed partial class Table
             () =>
             {
                 _realizing = false;
-                List<object> items = ReadRealized();
+                int? pinned = PinnedIndex();
+                if (!_detached && _surface?.ItemsPanelRoot is ItemsStackPanel rows)
+                {
+                    _view.LetGo(rows.FirstCacheIndex, rows.LastCacheIndex, pinned);
+                }
+
+                List<object> items = ReadRealized(pinned);
                 if (items.SequenceEqual(RealizedItems, ReferenceEqualityComparer.Instance))
                 {
                     return;
@@ -321,7 +332,8 @@ public sealed partial class Table
     /// <returns>
     /// A list this method reuses on its next call, because most reads find the rows unchanged.
     /// </returns>
-    private List<object> ReadRealized()
+    /// <param name="pinned">The position of the row that holds keyboard focus (<see cref="PinnedIndex"/>).</param>
+    private List<object> ReadRealized(int? pinned)
     {
         List<object> items = _realizedRead;
         items.Clear();
@@ -337,19 +349,28 @@ public sealed partial class Table
             items.Add(View[index]);
         }
 
-        if (
-            RowSurfaceFocusState() != FocusState.Unfocused
-            && FocusManager.GetFocusedElement(XamlRoot) is ListViewItem focused
-        )
+        if (pinned is int focused && focused < View.Count && (focused < first || focused > last))
         {
-            int pinned = _surface.IndexFromContainer(focused);
-            if (pinned >= 0 && pinned < View.Count && (pinned < first || pinned > last))
-            {
-                items.Insert(pinned < first ? 0 : items.Count, View[pinned]);
-            }
+            items.Insert(focused < first ? 0 : items.Count, View[focused]);
         }
 
         return items;
+    }
+
+    /// <summary>The position of the row that holds keyboard focus, whose container the list pins.</summary>
+    private int? PinnedIndex()
+    {
+        if (
+            _surface is null
+            || RowSurfaceFocusState() == FocusState.Unfocused
+            || FocusManager.GetFocusedElement(XamlRoot) is not ListViewItem focused
+        )
+        {
+            return null;
+        }
+
+        int index = _surface.IndexFromContainer(focused);
+        return index >= 0 ? index : null;
     }
 
     private int IndexInView(object? item)
@@ -539,16 +560,14 @@ public sealed partial class Table
                 _sortChangedPending = false;
                 ApplyProjection(prepared, input);
 
-                // Section 10: a sort command's first order and the first rows after a fill that
-                // found none replace what the screen shows, so a fill then moves nothing the
-                // person did not already change. While this preparation runs the fill waits, and
-                // the finally block below queues it for the layout that shows these rows. A list
-                // the person chose (Withdraw) replaces the screen too, but fills only once the
-                // person stays on it: section 10 gives the cost of a fill at every list.
-                if (
-                    input.Ordering.Changed
-                    || (_filledEmpty && View.Count > 0 && !input.Holding.Caused)
-                )
+                // Section 10: the first rows after a fill that found none replace what the screen
+                // shows, so a fill then moves nothing the person did not already change. While
+                // this preparation runs the fill waits, and the finally block below queues it for
+                // the layout that shows these rows. A list the person chose (Withdraw) replaces the
+                // screen too, but fills only once the person stays on it: section 10 gives the
+                // cost of a fill at every list. A sort command fills later, and only for a value
+                // it cut off.
+                if (_filledEmpty && View.Count > 0 && !input.Holding.Caused)
                 {
                     _filledEmpty = false;
                     FillViewport();
@@ -556,6 +575,10 @@ public sealed partial class Table
                 else if (input.Holding.Caused)
                 {
                     DelayFill();
+                }
+                else if (input.Ordering.Changed)
+                {
+                    DelayFillAfterSort();
                 }
 
                 if (version != _viewVersion)
@@ -704,7 +727,8 @@ public sealed partial class Table
         // carry a row's keyboard cue onto an unrelated control.
         if (rowFocus != FocusState.Unfocused)
             _surface?.Focus(FocusState.Pointer);
-        int currentAt = !prepared.Changes.IsDifferentList && _selection.Current is { } current
+        Body.Arrangement arrangement = prepared.Changes.Arrangement;
+        int currentAt = arrangement != Body.Arrangement.DifferentList && _selection.Current is { } current
             ? IndexInView(current)
             : -1;
 
@@ -724,15 +748,15 @@ public sealed partial class Table
         _realized = null;
         // The first slice of a change in count goes with the update; QueueCatchUp tells the rest.
         // A position past the last row that the list builds a container for shows the platform's
-        // placeholder. A different list keeps every container where it is unless the table
-        // scrolls it to the top, and any other update can bring such a position into the cache, so
-        // when the rows end inside the cache the update tells the whole change in count.
-        bool inPlace = prepared.Changes.IsDifferentList
+        // placeholder. A flip keeps every container where it is unless the table scrolls it to
+        // the top, and any other update can bring such a position into the cache, so when the
+        // rows end inside the cache the update tells the whole change in count.
+        bool inPlace = arrangement != Body.Arrangement.Told
             && InnerScrollViewer() is not { VerticalOffset: > 0 };
         bool whole = View.Count < input.Screen.Reach && !inPlace;
         CatchUp(whole ? long.MaxValue : Stopwatch.GetTimestamp() + SliceTicks);
-        bool tops = prepared.Changes.IsDifferentList && _pendingScroll is null;
-        RebindRows(tops ? ScreenRows() : null);
+        (int first, int end) = RowsToRebind(arrangement);
+        RebindRows(first, end);
 
         ReconcileDrag();
         QueueRealized();
@@ -762,8 +786,29 @@ public sealed partial class Table
                 ?? CollapsedAncestor(focusedItem);
         bool showedSelection = _publishedSelection.Items.Count != 0;
         ReconcileSelection(rowFocus, retained, visuals, currentAt);
-        if (prepared.Changes.IsDifferentList)
-            ShowDifferentList(showedSelection);
+        if (arrangement != Body.Arrangement.Told)
+            ShowFlipped(arrangement, showedSelection);
+    }
+
+    /// <summary>
+    /// The positions an update rebinds at once; <see cref="RebindRows"/> leaves the rest of the
+    /// held containers for later. A flip shows its rows on screen first: a different list from its
+    /// first row, unless a host's <see cref="ScrollTo"/> waits, and a new order where the screen is.
+    /// </summary>
+    private (int First, int End) RowsToRebind(Body.Arrangement arrangement)
+    {
+        if (arrangement == Body.Arrangement.DifferentList && _pendingScroll is null && ScreenRows() is int rows)
+        {
+            return (0, rows);
+        }
+
+        if (arrangement == Body.Arrangement.NewOrder
+            && _surface?.ItemsPanelRoot is ItemsStackPanel panel && panel.FirstVisibleIndex >= 0)
+        {
+            return (panel.FirstVisibleIndex, panel.LastVisibleIndex + 1);
+        }
+
+        return (0, int.MaxValue);
     }
 
     /// <summary>
@@ -776,23 +821,24 @@ public sealed partial class Table
             : null;
 
     /// <summary>
-    /// Show a different list, which <see cref="RebindRows"/> put into the old list's containers,
-    /// from its first row (contract section 5.3). A host's <see cref="ScrollTo"/> waiting for this
-    /// view keeps the host's offset.
+    /// Finish a flip, whose rows <see cref="RebindRows"/> put into the containers the list holds
+    /// (contract section 5.3). A different list is shown from its first row; a host's
+    /// <see cref="ScrollTo"/> waiting for this view keeps the host's offset. A new order keeps the
+    /// offset.
     /// </summary>
     /// <param name="showedSelection">
-    /// The old list had selected rows. A container that showed one now shows a row of the new
-    /// list, and the table names only rows the view still has to the list, so the list reads every
-    /// container's selection again.
+    /// The old rows had selected rows. A container that showed one now shows another row, and the
+    /// list is told nothing of a flip, so it reads every container's selection again.
     /// </param>
-    private void ShowDifferentList(bool showedSelection)
+    private void ShowFlipped(Body.Arrangement arrangement, bool showedSelection)
     {
         if (_detached || _surface is null)
         {
             return;
         }
 
-        if (_pendingScroll is null && InnerScrollViewer() is { VerticalOffset: > 0 } scroller)
+        if (arrangement == Body.Arrangement.DifferentList
+            && _pendingScroll is null && InnerScrollViewer() is { VerticalOffset: > 0 } scroller)
         {
             WatchScrolling();
             _ownScroll = scroller.ChangeView(null, 0, null, disableAnimation: true);
@@ -802,6 +848,19 @@ public sealed partial class Table
         if (showedSelection && realized.Count > 0)
         {
             ApplyRange(realized[0], realized[^1] - realized[0] + 1, select: false);
+        }
+
+        // Each item peer still names the container it named, which now shows another row, and
+        // nothing else tells a screen reader that the rows changed.
+        if (AutomationPeer.ListenerExists(AutomationEvents.StructureChanged)
+            && FrameworkElementAutomationPeer.FromElement(_surface) is { } peer)
+        {
+            peer.RaiseStructureChangedEvent(
+                arrangement == Body.Arrangement.NewOrder
+                    ? AutomationStructureChangeType.ChildrenReordered
+                    : AutomationStructureChangeType.ChildrenInvalidated,
+                null
+            );
         }
     }
 

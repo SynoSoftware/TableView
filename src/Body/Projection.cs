@@ -140,7 +140,7 @@ internal sealed class Projection
         if (arranged || !_slots.Shows(_source))
         {
             changes.Prepare(_slots.View, _slots.Shown, arranged ? _slots.Order : _slots.Shown,
-                _slots.Targets, _slots.Row, _input.Screen, pinned);
+                _slots.Targets, _slots.Row, _input.Screen, pinned, _input.Ordering.Changed);
         }
         _slots.Remap();
         return new Prepared

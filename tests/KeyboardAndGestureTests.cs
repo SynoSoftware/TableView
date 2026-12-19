@@ -113,7 +113,7 @@ public class KeyboardAndGestureTests
         {
             SelectionHarness h = await SelectionHarness.LoadAsync(6);
             h.Click(h[1]);
-            ListViewItem row = (ListViewItem)h.Surface().ContainerFromItem(h[3]);
+            ListViewItem row = (ListViewItem)h.Surface().RowContainer(h[3]);
             Assert.IsTrue(row.Focus(FocusState.Keyboard));
 
             Assert.IsTrue(h.Space());
@@ -129,7 +129,7 @@ public class KeyboardAndGestureTests
         TestHost.RunAsync(async () =>
         {
             SelectionHarness h = await SelectionHarness.LoadAsync(6);
-            ListViewItem row = (ListViewItem)h.Surface().ContainerFromItem(h[2]);
+            ListViewItem row = (ListViewItem)h.Surface().RowContainer(h[2]);
             Assert.IsTrue(h.Tap(row));
             CollectionAssert.AreEqual(new[] { "k2" }, h.SelectedKeys());
             CollectionAssert.AreEqual(new[] { "k2" }, h.ContainerSelectedKeys());
@@ -373,7 +373,7 @@ public class KeyboardAndGestureTests
             () =>
             {
                 h.Table.UpdateLayout();
-                return h.Surface().ContainerFromItem(h[row]) is DependencyObject container
+                return h.Surface().RowContainer(h[row]) is DependencyObject container
                     && Proof.Descendant<T>(container) is not null;
             },
             $"row {row} to realize a {typeof(T).Name} cell control"
@@ -382,7 +382,7 @@ public class KeyboardAndGestureTests
     private static ListViewItem RealizedContainer(SelectionHarness h)
     {
         h.Table.UpdateLayout();
-        return h.Surface().ContainerFromItem(h[0]) as ListViewItem
+        return h.Surface().RowContainer(h[0]) as ListViewItem
             ?? throw new AssertFailedException("Row 0 was not realized.");
     }
 }

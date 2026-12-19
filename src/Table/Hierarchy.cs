@@ -416,7 +416,7 @@ public sealed partial class Table
         }
     }
 
-    /// <param name="sortChanged">The request carries a sort command, so the columns fill (section 10).</param>
+    /// <param name="sortChanged">The request carries a sort command, so a cut value fills later (section 10).</param>
     private void ApplyTree(Body.Tree.Grown grown, Body.Tree.Request request, bool caused, bool sortChanged)
     {
         Hierarchy hierarchy = _hierarchy!;
@@ -434,13 +434,17 @@ public sealed partial class Table
         int head = Reach();
         if (change.Splices.Count > 0 && rowFocus != FocusState.Unfocused)
             _surface?.Focus(FocusState.Pointer);
-        int currentAt = !change.IsDifferentList && _selection.Current is { } current ? IndexInView(current) : -1;
-
         Body.Tree before = hierarchy.Tree;
+        Body.Arrangement arrangement = Body.Changes.Choose(
+            before.Count > 0 && grown.Tree.Count > 0, !change.IsDifferentList, sortChanged);
+        int currentAt = arrangement != Body.Arrangement.DifferentList && _selection.Current is { } current
+            ? IndexInView(current)
+            : -1;
+
         hierarchy.Tree = grown.Tree;
         hierarchy.HasChildren = change.Expandable;
         bool changed = true;
-        if (change.IsDifferentList)
+        if (arrangement != Body.Arrangement.Told)
         {
             _view.Flip(grown.Tree);
         }
@@ -466,11 +470,12 @@ public sealed partial class Table
         if (changed)
         {
             // As in ApplyProjection: when the rows end inside the list's cache, the whole change in
-            // count goes with the update, unless a different list at the top keeps every container
-            // where it is, and a different list shows the rows below the screen after the screen.
-            bool inPlace = change.IsDifferentList && InnerScrollViewer() is not { VerticalOffset: > 0 };
+            // count goes with the update, unless a flip at the top keeps every container where it
+            // is, and a flip shows the rows off screen after the screen.
+            bool inPlace = arrangement != Body.Arrangement.Told && InnerScrollViewer() is not { VerticalOffset: > 0 };
             CatchUp(View.Count < head && !inPlace ? long.MaxValue : Stopwatch.GetTimestamp() + SliceTicks);
-            RebindRows(change.IsDifferentList && _pendingScroll is null ? ScreenRows() : null);
+            (int first, int end) = RowsToRebind(arrangement);
+            RebindRows(first, end);
             QueueRealized();
             // Rows placed without a notification are invisible to the panel; see ApplyProjection.
             _surface?.ItemsPanelRoot?.InvalidateMeasure();
@@ -490,10 +495,10 @@ public sealed partial class Table
         bool showedSelection = _publishedSelection.Items.Count != 0;
         // Expansion, children and interactivity may have changed for any shown row.
         ReconcileSelection(rowFocus, retained, visuals: true, currentAt);
-        if (change.IsDifferentList)
-            ShowDifferentList(showedSelection);
+        if (arrangement != Body.Arrangement.Told)
+            ShowFlipped(arrangement, showedSelection);
 
-        if (sortChanged || (_filledEmpty && View.Count > 0 && !caused))
+        if (_filledEmpty && View.Count > 0 && !caused)
         {
             _filledEmpty = false;
             FillViewport();
@@ -501,6 +506,10 @@ public sealed partial class Table
         else if (caused)
         {
             DelayFill();
+        }
+        else if (sortChanged)
+        {
+            DelayFillAfterSort();
         }
     }
 

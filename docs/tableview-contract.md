@@ -604,7 +604,7 @@ exception: every position takes its new row without a notification, only the
 change in count is told, at the end, and each held container shows the row now
 at its index. The containers on screen show their new rows in the update. The
 containers the list holds below the screen, about a third of them, show theirs
-after the layout that shows the screen, or at once when the rows start to
+at low priority, after the rows on screen, or at once when the rows start to
 scroll, because showing a row costs every cell its content and a measure: cell
 layout and fill took about 490 ms of a 3,159 ms click phase. A switch to another
 torrent's peers therefore builds no row and animates nothing but rows that join
@@ -624,35 +624,52 @@ own record of a held container's row still names the old list's row, so the
 table finds a container's row and its automation row by position, and, when
 the old list had selected rows, asks the list to read every held container's
 selection again.
-WinUI stores the item each container was prepared for, and putting another row
-into a container without a notification does not change that record. So the
-lookups that start from an item, `Table.ShownRow` and `Table.ContainerItem`,
-are correct only while no item a container was prepared for is also the view's
-row at another position. A different list shares no row with the old one, so it
-keeps that true. Filling held containers without a notification within one
-list, or between two lists that share rows, does not: `ContainerFromItem`
-returns a container that shows another row, so Narrator and UI Automation read
-or select the wrong row, and the joins and leaves the list is told slide an
-untold container onto the screen with its old row. A design that told the list
-only about the rows on screen and past its cache was built and dropped for
-this on 11 November 2026. A list that shares rows with the shown one, such as
-one torrent's peers after all peers, is therefore animated as a change of the
-same list. The owner's rule covers it too: "we established that there's no
-need to animate when we change the datasource so we flip it in place. u must
-not handle animation out of tableview".
-[Issue 582](https://github.com/SynoSoftware/TinyTorrent2/issues/582) holds that
-open work and the WinUI source that decides it.
+WinUI stores the item each container was prepared for and finds a container by
+that item (`ContainerFromItem`, `ItemFromContainer` and the automation peers).
+Putting another row into a container without a notification does not change
+that record. If the list were given rows, a flip could leave two containers
+recording one row, and Narrator and UI Automation would read or select the
+wrong row. So the list is given a placement for each position it reads, not the
+row: an object that no other position is given while the list may still record
+it (`Body.Placement`). Every notice moves the placements with the containers, a
+recycled container's placement leaves, and a flip moves none. So no two
+containers record one item, and the table finds a container's row by its
+position. A container's content is its placement, and its row element shows the
+placement's row. A placement stands for one row for its whole life, so each
+row a scroll brings in takes one new placement: the list then sees a content
+that changed and fills the row in its own budgeted phase, and an automation
+peer, which WinUI keeps by its item, never names another row's object. Before
+placements, this defect
+ended a design that told the list only about the rows on screen and past its
+cache, on 11 November 2026.
+A list that shares rows with the shown one, such as one torrent's peers after
+all peers, is still told as a change of the same list. The owner's rule asks
+for it to flip too: "we established that there's no need to animate when we
+change the datasource so we flip it in place. u must not handle animation out
+of tableview". [Issue 582](https://github.com/SynoSoftware/TinyTorrent2/issues/582)
+holds the host decisions that work waits for.
 What falsifies the rule is a container whose content differs from the view's
 row at its index after a sort, a scroll, or `ScrollIntoView`; the reference
 host's diagnostics section J checks exactly that.
-**Owner ruling: a new sort order keeps its row animation.** Only a switch to a
-different list may change its rows without animation. The owner declined to put
-a new order into the existing rows when most visible rows change: "the
-animations is there for a purpose. it is acceptable to flip it when you change
-the torrent, but not when you switch the sort order because the animation has a
-purpose and your proposal invalidates the purpose of the animation." The
-animation shows where each row went, so the cost of a new order is reduced only
-by what the animation does not need.
+**Owner ruling: a sort command's new order does not animate; a live re-sort
+does.** The owner decided this on 17 December 2026, after a sort click on 79
+torrents stalled the table for 300 to 600 ms: "drop the animation on sort
+click". A sort command is a header click, the keyboard or menu sort, or the host
+assigning `Sort` or a `Layout` with a different sort. It moves almost every row
+on screen, and the list has no move, so each moved row fades out in one place
+and in at another; nobody can follow a row through that, and the person who
+sorted already knows the order changed. A live re-sort moves a few rows while
+the person watches, and its animation shows which rows moved, so it keeps it.
+A sort command's order is flipped in as a different list is, but it keeps the
+offset. The containers on screen show their new rows in the update, and the
+other held containers show theirs at low priority, after the rows on screen. On
+79 torrents in Release on 17 December 2026, a Name or Size sort click kept the
+UI thread busy for a median of 200 to 307 ms when it was told as removes and
+inserts with the transitions off, and 81 ms when it was flipped, counting only
+the part of each stall past 10 ms. On screen, the new order appears in one
+frame, about 100 ms after the click (18 December 2026, CPU half busy). An earlier
+ruling kept the animation for sort commands too ("the animations is there for a
+purpose"); this ruling replaces it.
 The private view never raises `Move` and never resets the list (`Clear` or
 `Reset`), because the list answers both by dropping and rebuilding its
 containers, and the whole table flashes. This is why the table reconciles the
@@ -1142,8 +1159,9 @@ Only one column is sorted at a time. The sorted header always shows its
 direction with a native, theme-aware arrow, and always exposes the state through
 UI Automation. The arrow is the only sign that a click sorted when every value
 in the column is equal, so it never hides. It takes room of its own: a fit of
-the sorted column includes it, so while automatic fill is on, the fill after a
-sort command gives the arrow room beside the whole label. While automatic fill
+the sorted column includes it, so while automatic fill is on, a sort command
+whose arrow cuts the column's label off fills a second later and gives the
+arrow room beside the label. While automatic fill
 is off the table changes no width by itself (section 10), so a column narrower
 than its label and the arrow shows the label's short form, and cuts the label
 only when even that does not fit; a fit command makes room. An unsorted header
@@ -1301,12 +1319,18 @@ at these times:
 - when it is shown and when its available width changes. This includes opening
   a previously hidden tab, resizing the window, and moving a splitter, so every
   table uses the space it actually has;
-- when a sort command shows its first order: a header click, the keyboard or
-  menu sort, or the host assigning `Sort` or a `Layout` with a different sort.
-  The fill measures the newly ordered rows in the layout that shows them, so
-  the person sees one change rather than a new order and then a jump. In
-  external sort mode it measures the rows on screen when the command applies,
-  because the table cannot tell which later source carries the host's order;
+- a second after a sort command shows its first order, when a value in a row
+  a fit measures, or a header label, is cut off in a column a fill can widen:
+  a header click, the keyboard or menu sort, or the host assigning `Sort` or a
+  `Layout` with a different sort. The rows a sort brings onto the screen can
+  hold longer values, but most new orders fit. A fill in the layout that shows
+  the order made every click wait for it: about 200 ms of a 500 ms click with
+  79 torrents on 17 December 2026. So each sort command restarts the wait, a
+  run of clicks fills at most once, and an order that cuts nothing off fills
+  not at all. The person sees a cut value for that second, then the new
+  widths. The table reads the cut state the text blocks and header labels
+  already keep, so it measures nothing to notice a cut. In external sort mode
+  it reads the rows on screen when the wait ends;
 - when the first rows arrive after a fill that found none, as in a table shown
   before its rows. One fill runs, in the layout that shows those rows;
 - when it shows a list the person chose, once that list has stayed on screen
@@ -1341,7 +1365,7 @@ at these times:
   the fill would not show the value or would undo the person's choice: in a row
   that a fit does not measure; in the layout that first shows a row, because
   scrolling, an insert, a re-sort or another list put it there and none of them
-  fills; after the person resizes a column or resets the layout, until a fill
+  fills, and a sort command reads its rows' cuts itself, as above; after the person resizes a column or resets the layout, until a fill
   of another kind runs; and in a column that a fill made narrower than its fit,
   which a fill would only narrow again. A column that its last fit found empty,
   or that no fit measured, fills for its first cut.
@@ -1354,8 +1378,10 @@ counts whole rows of the tallest row measured, so a fill that measured every
 row on screen runs once. It repeats only once, so a list that never draws its
 rows costs one fill more, not a fill at every layout.
 
-A sort command, such rows and a list the person chose replace what the screen
-shows, so a fill then moves nothing the person did not already change. Without
+Such rows and a list the person chose replace what the screen shows, so a
+fill then moves nothing the person did not already change. A sort command
+replaces it too, and fills only for a cut, because most orders fit and the
+fill cost each click. Without
 it, a table fitted before its rows arrived, or to the rows another order or
 list showed, keeps widths that are wrong for what is on screen: values cut off
 beside wide, empty columns. A value cut off is the same failure on a smaller
@@ -2147,9 +2173,10 @@ throughput target.
 - Column layout changes affect only headers and realized rows.
 - Source updates, property updates, the re-sorts of a sort already in force,
   and scrolling MUST NOT measure content or change widths. While automatic fill
-  is on, showing a table, changing its available width, a sort command, rows
-  that replace the screen and a cell that starts to cut its text off schedule
-  one bounded fill (section 10), without realizing rows for measurement.
+  is on, showing a table, changing its available width, a sort command that
+  cuts a value off, rows that replace the screen and a cell that starts to cut
+  its text off schedule one bounded fill (section 10), without realizing rows
+  for measurement.
 - Active sorting is `O(n log n)` and occurs only on source, sort, or explicit
   `RefreshView()` changes.
 - Explicit fit commands measure only the header, visible rows, and one

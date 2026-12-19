@@ -35,8 +35,23 @@ internal sealed class Changes
     internal ReadOnlySpan<Edit> Edits => _edits.AsSpan(0, _count);
     internal bool Changed { get; private set; }
 
-    /// <summary>The order shares no row with the view, and <see cref="Flip"/> swapped it in.</summary>
-    internal bool IsDifferentList { get; private set; }
+    /// <summary>How the update reaches the list: told, or flipped into the containers it holds.</summary>
+    internal Arrangement Arrangement { get; private set; }
+
+    /// <summary>
+    /// How an update reaches the list (contract section 5.3). An order that shares no row with the
+    /// shown rows is a different list, and a sort command's order is a new order: both put their
+    /// rows into the containers the list holds, without a notice (<see cref="Flip"/>). Every other
+    /// update is told, with notices that the list animates.
+    /// </summary>
+    /// <param name="bothHaveRows">The shown rows and the new order both have rows.</param>
+    /// <param name="sharesRow">The new order has a row the view shows.</param>
+    /// <param name="sortCommand">The update carries a person's sort command, not a live re-sort.</param>
+    internal static Arrangement Choose(bool bothHaveRows, bool sharesRow, bool sortCommand) =>
+        !bothHaveRows ? Arrangement.Told
+        : !sharesRow ? Arrangement.DifferentList
+        : sortCommand ? Arrangement.NewOrder
+        : Arrangement.Told;
 
     /// <param name="view">The rows the view shows, in order.</param>
     /// <param name="shown">The slot of each row of <paramref name="view"/>.</param>
@@ -55,7 +70,8 @@ internal sealed class Changes
         int[] targets,
         Func<int, object> row,
         Screen screen,
-        IReadOnlySet<int> pinned
+        IReadOnlySet<int> pinned,
+        bool sortCommand
     )
     {
         // Membership announces arrivals before the view shrinks to the order's length.
@@ -72,7 +88,7 @@ internal sealed class Changes
         _length = view.Count;
         try
         {
-            Changed = Reconcile(order, targets, screen, pinned);
+            Changed = Reconcile(order, targets, screen, pinned, sortCommand);
         }
         finally
         {
@@ -184,7 +200,8 @@ internal sealed class Changes
         ReadOnlySpan<int> order,
         int[] targets,
         Screen screen,
-        IReadOnlySet<int> pinned
+        IReadOnlySet<int> pinned,
+        bool sortCommand
     )
     {
         if (IsAlready(order))
@@ -192,10 +209,11 @@ internal sealed class Changes
             return false;
         }
 
-        if (_length > 0 && order.Length > 0 && !SharesRow(targets))
+        bool bothHaveRows = _length > 0 && order.Length > 0;
+        Arrangement = Choose(bothHaveRows, bothHaveRows && SharesRow(targets), sortCommand);
+        if (Arrangement != Arrangement.Told)
         {
             Flip(order);
-            IsDifferentList = true;
             return true;
         }
 
@@ -235,11 +253,12 @@ internal sealed class Changes
     }
 
     /// <summary>
-    /// An order that shares no row with the view: a different list, such as another torrent's
-    /// peers. Every position takes its new row without a notification, and only the change in
-    /// count is raised, at the end, by the view. The containers the list holds stay and show the
-    /// new rows (<c>Table.RebindRows</c>), so a switch builds no row and plays no animation;
-    /// contract section 5.3 records why.
+    /// A different list, such as another torrent's peers, or a sort command's new order. Every
+    /// position takes its new row without a notification, and only the change in count is raised,
+    /// at the end, by the view. The containers the list holds stay and show the new rows
+    /// (<c>Table.RebindRows</c>), so a switch or a sort builds no row and plays no animation;
+    /// contract section 5.3 records why. The list's record of each container stays unique because
+    /// it holds placements, not rows (<see cref="Placement"/>).
     /// </summary>
     private void Flip(ReadOnlySpan<int> order)
     {
@@ -646,4 +665,17 @@ internal sealed class Changes
 
         return stays;
     }
+}
+
+/// <summary>How an update reaches the list; see <see cref="Changes.Choose"/>.</summary>
+internal enum Arrangement
+{
+    /// <summary>Removals and insertions where they happen, which the list animates.</summary>
+    Told,
+
+    /// <summary>A sort command's order, flipped into the held containers at the same offset.</summary>
+    NewOrder,
+
+    /// <summary>A list that shares no row with the shown one, flipped in and shown from its top.</summary>
+    DifferentList,
 }

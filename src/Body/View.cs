@@ -22,7 +22,8 @@ namespace Syno.TableView.Body;
 /// order. The collection itself is the list's: as many positions as the notices have told it of.
 /// The two differ only at the end, while the list is still owed a change in count
 /// (<see cref="CatchUp(long)"/>): rows past the list's count wait to arrive, and positions past
-/// the last row are vacant and read as null, the platform's placeholder item.
+/// the last row are vacant and read as null, the platform's placeholder item. The list's face
+/// gives out a <see cref="Placement"/> for each row it reads, never the row itself.
 /// </remarks>
 internal sealed class View : Collection<object?>, IBindableObservableVector, ISelectionInfo
 {
@@ -83,6 +84,7 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     /// </summary>
     private void Raise(CollectionChange kind, int index)
     {
+        _positions.Told(kind, index);
         if (VectorChanged is not { } handler)
         {
             return;
@@ -254,6 +256,29 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     }
 
     /// <summary>
+    /// The list recycled the container that recorded <paramref name="item"/>, so it records it no
+    /// longer.
+    /// </summary>
+    internal void Recycled(object? item)
+    {
+        if (item is Placement placement)
+        {
+            _positions.Recycled(placement);
+        }
+    }
+
+    /// <summary>
+    /// Forget the placements outside the list's cache, <paramref name="first"/> to
+    /// <paramref name="last"/>, except the one at <paramref name="pinned"/>. A container far
+    /// from the screen keeps its placement, which then only answers -1 to <c>IndexOf</c>.
+    /// </summary>
+    /// <remarks>
+    /// The list reads positions it never builds a container for, as UI Automation's
+    /// <c>FindItemByProperty</c> does for every position, and each read gives out a placement.
+    /// </remarks>
+    internal void LetGo(int first, int last, int? pinned) => _positions.LetGo(first, last, pinned);
+
+    /// <summary>
     /// Show a hierarchy's rows after an update, and return whether any row joined, left or moved.
     /// The list is told, with notices at their positions, every row that leaves, joins or moves
     /// among the containers it holds, as <see cref="Changes"/> tells it for a flat table, and the
@@ -325,9 +350,10 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     }
 
     /// <summary>
-    /// Show a hierarchy's rows that share no row with the rows before: a different list. Every
-    /// position takes its new row without a notice, as <see cref="Changes"/> flips a flat table's,
-    /// and the change in count reaches the list at its end.
+    /// Show a hierarchy's rows that share no row with the rows before, a different list, or a sort
+    /// command's new order. Every position takes its new row without a notice, as
+    /// <see cref="Changes"/> flips a flat table's, and the change in count reaches the list at its
+    /// end.
     /// </summary>
     internal void Flip(Tree after) => _positions.Rows = after;
 
@@ -473,12 +499,24 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
 
         public bool IsReadOnly => false;
 
+        /// <summary>
+        /// The placements given out, ascending by position, at most one per position. A placement
+        /// stays while its container may show its position, and a placement that left is never
+        /// given out again while the list may record it.
+        /// </summary>
+        private readonly List<Placement> _placed = [];
+
+        /// <summary>
+        /// The list reads a position: the placement it was given there, while that placement
+        /// still stands for the position's row, or else a placement for the row.
+        /// </summary>
         public object? this[int index]
         {
             get
             {
                 ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Count, nameof(index));
-                return index < Rows.Count && index != Placeholder ? Rows[index] : null;
+                object? row = index < Rows.Count && index != Placeholder ? Rows[index] : null;
+                return row is null ? null : Place(row, index);
             }
             set => List[index] = value ?? throw new ArgumentNullException(nameof(value));
         }
@@ -487,11 +525,126 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
         {
             if (item is null)
                 return -1;
+            if (item is Placement placement)
+            {
+                int found = Find(placement.At);
+                return found >= 0 && ReferenceEquals(_placed[found], placement) && placement.At < Count
+                    ? placement.At
+                    : -1;
+            }
             if (Rows is not Tree tree)
                 return List.IndexOf(item, 0, Math.Min(Count, List.Count));
             int index = tree.IndexOf(item);
             return index >= 0 && index < Count && ReferenceEquals(tree[index], item) ? index : -1;
         }
+
+        private Placement Place(object row, int at)
+        {
+            int found = Find(at);
+            if (found >= 0 && ReferenceEquals(_placed[found].Row, row))
+            {
+                return _placed[found];
+            }
+
+            Placement placement = new(row, at);
+
+            // A placement that stood for an earlier row stays with the container that records it.
+            if (found >= 0)
+            {
+                _placed[found] = placement;
+            }
+            else
+            {
+                _placed.Insert(~found, placement);
+            }
+
+            return placement;
+        }
+
+        /// <summary>
+        /// The index in <see cref="_placed"/> of the placement at <paramref name="at"/>, or the
+        /// bitwise complement of the index where one would go.
+        /// </summary>
+        private int Find(int at)
+        {
+            int low = 0;
+            int high = _placed.Count - 1;
+            while (low <= high)
+            {
+                int middle = low + (high - low) / 2;
+                int position = _placed[middle].At;
+                if (position == at)
+                {
+                    return middle;
+                }
+
+                if (position < at)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle - 1;
+                }
+            }
+
+            return ~low;
+        }
+
+        /// <summary>
+        /// Move the placements with a notice, before the list reads it, so a container's position
+        /// and its placement's stay equal: the list moves its containers by the same notices. A
+        /// placement whose position is removed or replaced leaves; its container, which may still
+        /// animate out, keeps it.
+        /// </summary>
+        internal void Told(CollectionChange kind, int index)
+        {
+            int found = Find(index);
+            int from = found >= 0 ? found : ~found;
+            if (kind == CollectionChange.ItemInserted)
+            {
+                for (int i = from; i < _placed.Count; i++)
+                {
+                    _placed[i].At++;
+                }
+
+                return;
+            }
+
+            if (found >= 0)
+            {
+                _placed.RemoveAt(found);
+            }
+
+            if (kind == CollectionChange.ItemRemoved)
+            {
+                for (int i = from; i < _placed.Count; i++)
+                {
+                    _placed[i].At--;
+                }
+            }
+        }
+
+        /// <summary>
+        /// The list recycled the container that recorded <paramref name="placement"/>, so the
+        /// placement leaves. The container may keep it as content until the list fills it again,
+        /// and the list sets a content only when it changed, in the phase where it fills rows
+        /// while they scroll. So the position's next container gets a new placement; one given out
+        /// again would need the table to fill the row itself, outside that phase.
+        /// </summary>
+        internal void Recycled(Placement placement)
+        {
+            int found = Find(placement.At);
+            if (found >= 0 && ReferenceEquals(_placed[found], placement))
+            {
+                _placed.RemoveAt(found);
+            }
+        }
+
+        /// <inheritdoc cref="View.LetGo"/>
+        internal void LetGo(int first, int last, int? pinned) =>
+            _placed.RemoveAll(placement =>
+                (placement.At < first || placement.At > last) && placement.At != pinned);
 
         public void Insert(int index, object? item)
         {

@@ -837,7 +837,7 @@ public sealed partial class Table
             {
                 item =
                     RowItem(container)
-                    ?? (container.Content is { } shown ? ResolveItem(shown) : null);
+                    ?? (Body.Placement.RowOf(container.Content) is { } shown ? ResolveItem(shown) : null);
                 return item is null ? HitTarget.Suppressed : HitTarget.Row;
             }
 

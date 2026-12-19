@@ -197,6 +197,17 @@ public sealed partial class Cell : Control
     }
 
     /// <summary>
+    /// Whether the generated label cuts off the name a fit sizes the header for: the short name
+    /// when the column has one, else the full name. A host's own header reports nothing.
+    /// </summary>
+    internal bool CutsLabel => _label switch
+    {
+        Label label => label.ShortName.IsTextTrimmed,
+        TextBlock label => label.IsTextTrimmed,
+        _ => false,
+    };
+
+    /// <summary>
     /// A tooltip that repeats the readable label adds nothing, so a generated label
     /// offers its full DisplayName only while the header cuts that name off.
     /// </summary>
@@ -224,6 +235,8 @@ public sealed partial class Cell : Control
         /// <see cref="TextBlock.IsTextTrimmed"/> is true whenever the short name shows.
         /// </summary>
         internal TextBlock FullName => _full;
+
+        internal TextBlock ShortName => _short;
 
         internal void SetNames(string full, string shortName)
         {

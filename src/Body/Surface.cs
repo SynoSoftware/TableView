@@ -54,7 +54,7 @@ public sealed partial class Surface : ListView
 
         protected override ItemAutomationPeer OnCreateItemAutomationPeer(object item)
         {
-            // The peer finds its container through the instance the list generated it for (see
+            // The peer finds its container through the item the list recorded for it (see
             // PeerFor); it reads the row's current instance by identity (Current).
             ItemPeer peer = new(Table?.ContainerItem(item) ?? item, this);
             if (Table?.Hierarchy is not null)

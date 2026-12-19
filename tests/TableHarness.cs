@@ -27,8 +27,28 @@ internal static class TableHarness
         Enumerable
             .Range(0, list.Items.Count)
             .Where(index => list.ContainerFromIndex(index) is ListViewItem { IsSelected: true })
-            .Select(index => list.Items[index])
+            .Select(index => RowOf(list.Items[index])!)
             .ToArray();
+
+    /// <summary>
+    /// The row an item of the table's list stands for. The table gives its list a placement for
+    /// each position in place of the row (<c>Body.Placement</c>), read here by reflection.
+    /// </summary>
+    internal static object? RowOf(object? item) =>
+        item?.GetType().FullName == "Syno.TableView.Body.Placement"
+            ? item.GetType().GetProperty("Row", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(item)
+            : item;
+
+    /// <summary>
+    /// The realized container of <paramref name="row"/>, found by its position: the list records
+    /// placements, so <c>ContainerFromItem</c> of a row finds nothing. Null when the row has no
+    /// container, though declared as WinUI declares <c>ContainerFromItem</c>.
+    /// </summary>
+    internal static DependencyObject RowContainer(this ListViewBase list, object row)
+    {
+        int index = list.Items.IndexOf(row);
+        return index < 0 ? null! : list.ContainerFromIndex(index);
+    }
 
     /// <summary>Put the table in the live tree and wait for its first <c>Loaded</c>.</summary>
     internal static async Task LoadAsync(Table table)

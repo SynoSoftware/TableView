@@ -418,6 +418,19 @@ public sealed partial class JobsPage
     }
 
     /// <summary>
+    /// The row an item of the list stands for. The table gives the list its own object for each
+    /// position, which holds the row in a property that is internal to the library.
+    /// </summary>
+    private static Job? RowOf(object? item) =>
+        item as Job
+        ?? item?.GetType()
+            .GetProperty(
+                "Row",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+            )
+            ?.GetValue(item) as Job;
+
+    /// <summary>
     /// Specification 5.3's falsifiable half: the list keeps nothing for a position it has not
     /// realized, so a reorder can be announced only where it holds a container and every other
     /// position changes quietly. If that is wrong, a container shows a row the view does not have
@@ -451,13 +464,13 @@ public sealed partial class JobsPage
                 }
 
                 inspected++;
-                object? shown = container.Content;
-                object? expected = index < view.Count ? view[index] : null;
+                Job? shown = RowOf(container.Content);
+                Job? expected = index < view.Count ? RowOf(view[index]) : null;
                 if (!ReferenceEquals(shown, expected))
                 {
                     wrong.Add(
-                        $"{index} shows {(shown as Job)?.Name ?? "nothing"} but the view "
-                            + $"has {(expected as Job)?.Name ?? "nothing"}"
+                        $"{index} shows {shown?.Name ?? "nothing"} but the view "
+                            + $"has {expected?.Name ?? "nothing"}"
                     );
                 }
             }
@@ -615,10 +628,10 @@ public sealed partial class JobsPage
             list.UpdateLayout();
             await Settle(1000);
 
-            object? arrived = (list.ContainerFromItem(wanted) as ListViewItem)?.Content;
+            Job? arrived = RowOf((list.ContainerFromItem(wanted) as ListViewItem)?.Content);
             W(
                 $"  3. ScrollIntoView of view index {wantedIndex} arrived holding "
-                    + $"{(ReferenceEquals(arrived, wanted) ? "that row" : "something else")}; {Disagreements()}"
+                    + $"{(arrived is not null && ReferenceEquals(arrived, RowOf(wanted)) ? "that row" : "something else")}; {Disagreements()}"
             );
         }
 

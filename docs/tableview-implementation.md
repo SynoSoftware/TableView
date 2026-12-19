@@ -114,28 +114,34 @@ still use the platform resources required by the contract.
 `Table.QueueFill` coalesces load, width and ancestor-visibility notifications into
 one fill after visible layout, then detaches its layout listener. It uses the
 same fit and scale as `FitWidth`, without raising a persistence notification.
-`PrepareView` calls `FillViewport` after it applies a sort command's first
-order (`Ordering.Changed`) or the first rows after a fill that found none
-(`_filledEmpty`). During a preparation that call only sets
+`PrepareView` calls `FillViewport` after it applies the first rows after a
+fill that found none (`_filledEmpty`). During a preparation that call only sets
 `_fillPending`; the preparation's end queues the fill, which runs from
 `LayoutUpdated` after the layout that realizes the new rows. WinUI raises
 `LayoutUpdated` inside that layout and lays out again what the handler changes
 before the frame renders (`CLayoutManager::UpdateLayout`), so the new rows and
-the new widths appear in one frame. After a list the person chose
+the new widths appear in one frame. After a sort command's first order
+(`Ordering.Changed`; `sortChanged` in a hierarchy), it calls
+`DelayFillAfterSort`, which restarts the `_fillDelay` timer for one second and
+sets `_fillOnlyIfCut`, unless a fill of another kind already waits. At the
+tick, `OnFillDue` then fills only when `ShowsCutAFillCanShow` finds, in a
+panel a fit measures, a watched text block or a generated header label
+(`Header.Cell.CutsLabel`) that is cut off in a column `FillCanShowCut`
+accepts. After a list the person chose
 (`Holding.Caused`, which `Withdraw` arms), `PrepareView` calls `DelayFill`
 instead, which restarts the one-shot 300-ms `_fillDelay` timer; `Withdraw`, a
 completed column resize (`ResizeColumn`) and `ResetLayout` stop it. Its tick,
 `OnFillDue`, starts the wait again during a preparation or a header gesture
 (`Strip.HasGesture`), skips an empty view, and otherwise calls `FillViewport`.
 A row panel watches the text blocks of each cell's template, which it finds
-once, in the first measure that builds that template (`CellsPanel.WatchCuts`);
-until then the cell waits in `_unwatched`. A text block that starts to cut its
+once, in the first measure that builds that template (`CellsPanel.WatchCuts`),
+and keeps them for `ShowsCut`; until then the cell waits in `_unwatched`. A text block that starts to cut its
 text off calls `Table.FillAfterCut` unless the panel's last arrange showed a new
-row (`_arrangedNewRow`). `FillAfterCut` restarts the same timer while
-automatic fill is on, no width the person set is in force (`_personSized`, which
-every fill clears), the row is one a fit measures, and the column is at least as
-wide as its last fit (`_fittedWidths`), was empty at that fit
-(`_emptyColumns`), or has no fit. Every `FillViewport` call stops the timer,
+row (`_arrangedNewRow`). `FillAfterCut` restarts the same timer when the row
+is one a fit measures and `FillCanShowCut` accepts the column: automatic fill
+is on, no width the person set is in force (`_personSized`, which every fill
+clears), and the column is at least as wide as its last fit (`_fittedWidths`),
+was empty at that fit (`_emptyColumns`), or has no fit. Every `FillViewport` call stops the timer,
 because any fill serves the list on screen. A fit reads its rows once for all
 the columns it fits (`FitEach`) and invalidates each row panel once. A fit
 leaves out a row whose cells do not show the view's row at its index, because
@@ -206,6 +212,36 @@ the fact it relies on or the measurement that shows the fact has changed.
   nothing, 19.8% drawing the other rows and 31.5% in layout; reconciling the
   view took under 2 ms. The list has no move, so a moved row is built a second
   time.
+- **The list records placements, not rows.** `Changes.Choose` decides how an
+  update reaches the list: a sort command's order and a different list are
+  flipped into the held containers (`Arrangement.NewOrder`,
+  `Arrangement.DifferentList`), and every other update is told. The list's
+  face of `Body.View` gives out a `Body.Placement` for each position it reads,
+  kept in `_placed` by position: the same placement while its row still stands
+  there, a new one otherwise. `View.Raise` moves the placements before each
+  notice; a recycle notice (`OnRowsRealizing`) takes a placement out; `LetGo`,
+  after each layout that moves the cache, forgets placements far from the
+  screen. A placement stands for one row for its whole life and is never given out again. A
+  recycled container keeps its placement as content, because the list cancels
+  that container's deferred clear when it prepares it again
+  (`ListViewBase::ClearContainerForItemOverride`), and the list fills a
+  container by setting its content, which does nothing when the content is the
+  same object. While rows scroll the list sets it in its budgeted pass, not in
+  the layout (`IsPrepareContainerForItemDeferred`, `BuildTreeImpl`). A pool
+  that gave placements out again was built and removed on 18 December 2026:
+  the list's recycle queue and the pool both gave out what they took in last,
+  so a scrolled row got the placement its container already held, and the
+  table had to fill it itself, in the layout. `Placement.RowOf` reads
+  the row wherever the table reads a container's content or a row element's
+  data context.
+- **A frame within one refresh interval of the last waits for the vertical
+  blank.** A change made while the UI thread is idle gets its frame at once;
+  one made sooner after a frame waits (`Scheduler::OnImmediateUIThreadFrame`),
+  and low-priority work on the queue runs during that wait, before the frame.
+  So the rows `QueueRebind` shows off screen at low priority can share the
+  layout that shows the screen. Showing them from `OnLaidOut` instead was built
+  and removed on 18 December 2026: from click to new rows took about 100 ms
+  either way at 79 torrents, and the rows then cost a second layout after it.
 - **Row animations run on the compositor.** The UI thread starts a row's
   transition once and the compositor plays it (`DoubleAnimation.cpp:121`,
   `timemgr.cpp:346`), so rows keep animating smoothly while the UI thread is
@@ -231,7 +267,8 @@ the fact it relies on or the measurement that shows the fact has changed.
   skips when the previous change came less than a second earlier, the removed
   container reaches the recycle queue only when its leave transition ends
   (`OnItemRemoved`), after the insert of the same update has taken another one.
-  Choosing the container in `ChoosingItemContainer` cannot change that. A store
+  Choosing the container in `ChoosingItemContainer` cannot change that while
+  the rows animate; a sort command does not move rows at all (above). A store
   of recycled containers that kept their rows was designed on 11 November 2026
   and dropped before commit: it kept rows the list no longer shows bound and
   measured at every update, and on the animated path it helped only rows that
