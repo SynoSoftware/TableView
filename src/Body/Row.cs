@@ -38,6 +38,13 @@ public sealed partial class Row : ContentControl
         DataContextChanged += OnItemChanged;
     }
 
+    /// <summary>
+    /// The row item this element shows, or null when it shows none. A host that finds the element
+    /// under a drag or the focus reads its item here, because the element's
+    /// <see cref="FrameworkElement.DataContext"/> can be the table's <see cref="Placement"/>.
+    /// </summary>
+    public object? Item => Placement.RowOf(DataContext);
+
     protected override void OnApplyTemplate()
     {
         base.OnApplyTemplate();
@@ -51,7 +58,7 @@ public sealed partial class Row : ContentControl
         }
 
         _applied = null;
-        UpdateStates(Placement.RowOf(DataContext), useTransitions: false);
+        UpdateStates(Item, useTransitions: false);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -67,7 +74,7 @@ public sealed partial class Row : ContentControl
             _owner.RowVisualsChanged += OnVisualsChanged;
         }
 
-        UpdateStates(Placement.RowOf(DataContext), useTransitions: false);
+        UpdateStates(Item, useTransitions: false);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -103,7 +110,7 @@ public sealed partial class Row : ContentControl
     }
 
     private void OnVisualsChanged(object? sender, EventArgs e) =>
-        UpdateStates(Placement.RowOf(DataContext), useTransitions: true);
+        UpdateStates(Item, useTransitions: true);
 
     /// <summary>
     /// This control paints the drag cue and the dimming of a held row; selection and keyboard focus

@@ -463,6 +463,11 @@ to carry, so there is one way to obtain it rather than two.
 
 Assigning `Layout` is silent.
 
+`Body.Row.Item` is the row item a row element shows. A host that walks the
+visual tree to a row, such as from a drag over the table, reads it there. The
+element's `DataContext` is not the item: it can be the table's private object
+for the position (section 5.3).
+
 `RealizedItems` lists the items whose rows the table realizes, in view order:
 the visible rows, about a quarter viewport above and below them, and the row
 that holds keyboard focus. The margin lets a short scroll show rows the host
