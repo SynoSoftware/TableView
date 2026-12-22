@@ -350,10 +350,9 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     }
 
     /// <summary>
-    /// Show a hierarchy's rows that share no row with the rows before, a different list, or a sort
-    /// command's new order. Every position takes its new row without a notice, as
-    /// <see cref="Changes"/> flips a flat table's, and the change in count reaches the list at its
-    /// end.
+    /// Show a hierarchy's different list or a sort command's new order. Every position takes its
+    /// new row without a notice, as <see cref="Changes"/> flips a flat table's, and the change in
+    /// count reaches the list at its end.
     /// </summary>
     internal void Flip(Tree after) => _positions.Rows = after;
 

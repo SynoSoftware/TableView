@@ -416,6 +416,7 @@ public sealed partial class Table
         }
     }
 
+    /// <param name="caused">The person chose this list (<see cref="Withdraw"/>), so it is a different list.</param>
     /// <param name="sortChanged">The request carries a sort command, so a cut value fills later (section 10).</param>
     private void ApplyTree(Body.Tree.Grown grown, Body.Tree.Request request, bool caused, bool sortChanged)
     {
@@ -436,7 +437,7 @@ public sealed partial class Table
             _surface?.Focus(FocusState.Pointer);
         Body.Tree before = hierarchy.Tree;
         Body.Arrangement arrangement = Body.Changes.Choose(
-            before.Count > 0 && grown.Tree.Count > 0, !change.IsDifferentList, sortChanged);
+            before.Count > 0 && grown.Tree.Count > 0, caused || change.IsDifferentList, sortChanged);
         int currentAt = arrangement != Body.Arrangement.DifferentList && _selection.Current is { } current
             ? IndexInView(current)
             : -1;

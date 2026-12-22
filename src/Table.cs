@@ -626,13 +626,17 @@ public sealed partial class Table : Control
     /// Drop the source the table has accepted and not yet shown, because the person changed what
     /// the table is to show, such as another torrent. The rows on screen stay. The next new
     /// <see cref="ItemsSource"/> value is the person's change: it applies whole, even with the
-    /// pointer over the rows, as a change named by <see cref="Release"/> does, and while automatic
-    /// fill is on the table fills for it once it has stayed on screen (section 10).
+    /// pointer over the rows, as a change named by <see cref="Release"/> does. It is a different
+    /// list, shown at once from its first row without animation, even when it shares rows with the
+    /// shown one (section 5.3). While automatic fill is on, the table fills for it once it has
+    /// stayed on screen (section 10).
     /// </summary>
     /// <remarks>
     /// Until then the table no longer follows the withdrawn source's collection notifications, and
     /// <see cref="ItemsSource"/> still returns it. Setting that instance again is not a change, as
     /// for any dependency property, so the host supplies a new instance, even of the same rows.
+    /// Each call can move the table to its first row, so a host calls it only for a list the
+    /// person chose, never for rows that join or leave by themselves.
     /// </remarks>
     public void Withdraw()
     {

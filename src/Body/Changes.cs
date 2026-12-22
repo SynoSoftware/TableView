@@ -39,17 +39,18 @@ internal sealed class Changes
     internal Arrangement Arrangement { get; private set; }
 
     /// <summary>
-    /// How an update reaches the list (contract section 5.3). An order that shares no row with the
-    /// shown rows is a different list, and a sort command's order is a new order: both put their
-    /// rows into the containers the list holds, without a notice (<see cref="Flip"/>). Every other
-    /// update is told, with notices that the list animates.
+    /// How an update reaches the list (contract section 5.3). A different list and a sort
+    /// command's new order put their rows into the containers the list holds, without a notice
+    /// (<see cref="Flip"/>). Every other update is told, with notices that the list animates.
     /// </summary>
     /// <param name="bothHaveRows">The shown rows and the new order both have rows.</param>
-    /// <param name="sharesRow">The new order has a row the view shows.</param>
+    /// <param name="differentList">
+    /// The person chose the list (<c>Table.Withdraw</c>), or it shares no row with the shown rows.
+    /// </param>
     /// <param name="sortCommand">The update carries a person's sort command, not a live re-sort.</param>
-    internal static Arrangement Choose(bool bothHaveRows, bool sharesRow, bool sortCommand) =>
+    internal static Arrangement Choose(bool bothHaveRows, bool differentList, bool sortCommand) =>
         !bothHaveRows ? Arrangement.Told
-        : !sharesRow ? Arrangement.DifferentList
+        : differentList ? Arrangement.DifferentList
         : sortCommand ? Arrangement.NewOrder
         : Arrangement.Told;
 
@@ -63,6 +64,7 @@ internal sealed class Changes
     /// Rows that stand at the same index in the view and the order and must keep their
     /// containers, so they do not animate out and back in under the pointer.
     /// </param>
+    /// <param name="chosen">The person chose this list (<c>Table.Withdraw</c>).</param>
     internal void Prepare(
         IReadOnlyList<object> view,
         ArraySegment<int> shown,
@@ -71,6 +73,7 @@ internal sealed class Changes
         Func<int, object> row,
         Screen screen,
         IReadOnlySet<int> pinned,
+        bool chosen,
         bool sortCommand
     )
     {
@@ -88,7 +91,7 @@ internal sealed class Changes
         _length = view.Count;
         try
         {
-            Changed = Reconcile(order, targets, screen, pinned, sortCommand);
+            Changed = Reconcile(order, targets, screen, pinned, chosen, sortCommand);
         }
         finally
         {
@@ -171,8 +174,8 @@ internal sealed class Changes
     /// An order that is already the view, the same rows in the same order, costs one comparison
     /// per row and raises nothing; a new instance of a row takes its place quietly. The host
     /// re-projects after ticks that changed nothing visible, and this is what keeps that free. An
-    /// order that shares no row with the view is a different list, and <see cref="Flip"/>
-    /// replaces it in one step.
+    /// order the person chose, or one that shares no row with the view, is a different list, and
+    /// <see cref="Flip"/> replaces it in one step.
     /// </para>
     /// <para>
     /// Otherwise five passes, and the order of them is the point. Membership first, raised where
@@ -201,6 +204,7 @@ internal sealed class Changes
         int[] targets,
         Screen screen,
         IReadOnlySet<int> pinned,
+        bool chosen,
         bool sortCommand
     )
     {
@@ -210,7 +214,7 @@ internal sealed class Changes
         }
 
         bool bothHaveRows = _length > 0 && order.Length > 0;
-        Arrangement = Choose(bothHaveRows, bothHaveRows && SharesRow(targets), sortCommand);
+        Arrangement = Choose(bothHaveRows, chosen || !SharesRow(targets), sortCommand);
         if (Arrangement != Arrangement.Told)
         {
             Flip(order);
@@ -676,6 +680,6 @@ internal enum Arrangement
     /// <summary>A sort command's order, flipped into the held containers at the same offset.</summary>
     NewOrder,
 
-    /// <summary>A list that shares no row with the shown one, flipped in and shown from its top.</summary>
+    /// <summary>A list the person chose, or one that shares no row with the shown one, flipped in and shown from its top.</summary>
     DifferentList,
 }

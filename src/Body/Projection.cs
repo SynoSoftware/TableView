@@ -47,8 +47,8 @@ internal sealed class Projection
         internal IReadOnlyList<Release> Releases { get; init; } = [];
 
         /// <summary>
-        /// The source carries a change the person caused (<c>Table.Withdraw</c>), so it applies
-        /// whole.
+        /// The source is a list the person chose (<c>Table.Withdraw</c>), so it applies whole, as
+        /// a different list.
         /// </summary>
         internal bool Caused { get; init; }
     }
@@ -140,7 +140,7 @@ internal sealed class Projection
         if (arranged || !_slots.Shows(_source))
         {
             changes.Prepare(_slots.View, _slots.Shown, arranged ? _slots.Order : _slots.Shown,
-                _slots.Targets, _slots.Row, _input.Screen, pinned, _input.Ordering.Changed);
+                _slots.Targets, _slots.Row, _input.Screen, pinned, _input.Holding.Caused, _input.Ordering.Changed);
         }
         _slots.Remap();
         return new Prepared

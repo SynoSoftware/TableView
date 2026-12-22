@@ -270,6 +270,24 @@ public class ReconcileTests
         CollectionAssert.AreEqual(reversed, Rows(live), "the view is the new order");
     }
 
+    /// <summary>
+    /// Section 5.3: a list the person chose reaches the list without a notice even when it shares
+    /// rows with the shown one, as one torrent's peers do after all peers.
+    /// </summary>
+    [TestMethod]
+    public void AListThePersonChoseFlipsWhenItSharesRows()
+    {
+        object[] rows = Rows(60);
+        object[] chosen = [.. rows.Where((_, index) => index % 2 == 0), .. Rows(30)];
+        object view = NewView(rows);
+        Watcher watch = new(view);
+
+        Apply(view, chosen, Enumerable.Range(0, 16).ToArray(), chosen: true);
+
+        Assert.AreEqual(0, watch.Notifications, "the switch tells the list nothing");
+        CollectionAssert.AreEqual(chosen, Rows(view), "the view is the chosen list");
+    }
+
     private static object[] Rows(int count) =>
         Enumerable.Range(0, count).Select(_ => new object()).ToArray();
 
@@ -324,7 +342,8 @@ public class ReconcileTests
         IReadOnlyList<object> snapshot,
         IReadOnlyList<int> realized,
         IReadOnlySet<object>? pinned = null,
-        bool sortCommand = false
+        bool sortCommand = false,
+        bool chosen = false
     )
     {
         var rows = Rows(view);
@@ -359,6 +378,7 @@ public class ReconcileTests
             new Func<int, object>(slot => bySlot[slot]),
             screen,
             (pinned ?? new HashSet<object>()).Select(row => slots[row]).ToHashSet(),
+            chosen,
             sortCommand,
         };
         var changes = Task.Run(() =>

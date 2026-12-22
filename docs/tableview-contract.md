@@ -604,8 +604,9 @@ told:
   rows up to it at once and scrolls a frame later. `ScrollTo` tells the list the
   whole count first, because its offset can lie in any row.
 
-An update that shares no row with the view, a different list, is the one
-exception: every position takes its new row without a notification, only the
+A different list is the one exception: the source a host sets after
+`Withdraw`, even when it shares rows with the view, or any update that shares no
+row with it. Every position takes its new row without a notification, only the
 change in count is told, at the end, and each held container shows the row now
 at its index. The containers on screen show their new rows in the update. The
 containers the list holds below the screen, about a third of them, show theirs
@@ -647,12 +648,11 @@ peer, which WinUI keeps by its item, never names another row's object. Before
 placements, this defect
 ended a design that told the list only about the rows on screen and past its
 cache, on 11 November 2026.
-A list that shares rows with the shown one, such as one torrent's peers after
-all peers, is still told as a change of the same list. The owner's rule asks
-for it to flip too: "we established that there's no need to animate when we
-change the datasource so we flip it in place. u must not handle animation out
-of tableview". [Issue 582](https://github.com/SynoSoftware/TinyTorrent2/issues/582)
-holds the host decisions that work waits for.
+The table cannot tell another list from a change of the same list when the two
+share rows, such as one torrent's peers after all peers. The host can, so it
+says so with `Withdraw`, and the list then flips too: "we established that
+there's no need to animate when we change the datasource so we flip it in place.
+u must not handle animation out of tableview".
 What falsifies the rule is a container whose content differs from the view's
 row at its index after a sort, a scroll, or `ScrollIntoView`; the reference
 host's diagnostics section J checks exactly that.
@@ -726,7 +726,10 @@ moving while they work.
   person's change as a whole. The host calls `Withdraw()` when the person makes
   it, then sets the new source. `Withdraw()` drops a source the table has
   accepted and not yet shown, and the rows on screen stay until the new source
-  arrives, which applies whole, as a change named with `Release` does. Until
+  arrives, which applies whole, as a change named with `Release` does, and is a
+  different list: it flips in place and starts at the top. A host therefore
+  calls `Withdraw()` only for a list the person chose, because a call for a row
+  that joins or leaves by itself would move the table to its first row. Until
   then the table follows no notification of the withdrawn source, and
   `ItemsSource` still returns it. The new source is the next new `ItemsSource`
   value: setting the withdrawn instance again is not a change, as for any
