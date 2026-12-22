@@ -1368,7 +1368,9 @@ at these times:
   words: "detect crop. and launch debounced autofit". The text block reports
   the cut, so the table measures nothing to notice it, and only a text block
   whose `TextTrimming` is not `None` reports one, so a host lets the text of a
-  cell that can grow trim. This fill waits for the same 300 ms pause, and each
+  cell that can grow trim. An element that shortens its own text, such as a
+  path that keeps both its ends, never trims, so it implements `ICuttable` to
+  report its cut. This fill waits for the same 300 ms pause, and each
   cut restarts it, so a burst of updates fills once. A cut asks for nothing when
   the fill would not show the value or would undo the person's choice: in a row
   that a fit does not measure; in the layout that first shows a row, because

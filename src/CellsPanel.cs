@@ -19,8 +19,8 @@ public sealed partial class CellsPanel : Panel
     // Row cells whose template is not built yet, with their columns; see WatchCuts.
     private readonly Dictionary<ContentPresenter, Column> _unwatched = [];
 
-    // The text blocks WatchCuts found, with their columns, for ShowsCut.
-    private readonly List<(TextBlock Text, Column Column)> _watched = [];
+    // The text blocks and ICuttable elements WatchCuts found, with their columns, for ShowsCut.
+    private readonly List<(DependencyObject Text, Column Column)> _watched = [];
 
     // The row the last arrange laid out, and whether that arrange showed it for the first time;
     // see WatchCuts.
@@ -303,21 +303,33 @@ public sealed partial class CellsPanel : Panel
         for (int i = 0; i < count; i++)
         {
             DependencyObject child = VisualTreeHelper.GetChild(node, i);
+            if (child is ICuttable cuttable)
+            {
+                _watched.Add((child, column));
+                cuttable.IsCutChanged += (_, _) => FillIfCut(child, column);
+                continue;
+            }
+
             if (child is TextBlock text)
             {
-                _watched.Add((text, column));
-                text.IsTextTrimmedChanged += (_, _) =>
-                {
-                    if (text.IsTextTrimmed && !_arrangedNewRow)
-                    {
-                        _owner?.FillAfterCut(this, column);
-                    }
-                };
+                _watched.Add((child, column));
+                text.IsTextTrimmedChanged += (_, _) => FillIfCut(child, column);
             }
 
             WatchCuts(child, column);
         }
     }
+
+    private void FillIfCut(DependencyObject text, Column column)
+    {
+        if (IsCut(text) && !_arrangedNewRow)
+        {
+            _owner?.FillAfterCut(this, column);
+        }
+    }
+
+    private static bool IsCut(DependencyObject text) =>
+        text is ICuttable cuttable ? cuttable.IsCut : ((TextBlock)text).IsTextTrimmed;
 
     /// <summary>
     /// Whether a text block of this row, or a header label, cuts its text off in a column that
@@ -342,7 +354,7 @@ public sealed partial class CellsPanel : Panel
 
         foreach (var (text, column) in _watched)
         {
-            if (text.IsTextTrimmed && fills(column))
+            if (IsCut(text) && fills(column))
             {
                 return true;
             }
