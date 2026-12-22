@@ -58,11 +58,11 @@ public class ColumnFitTests
         """;
 
     /// <summary>
-    /// The control's own cell inset, which every cell and header cell now carries. A fit measures
-    /// the cell as it is drawn, so the fitted width is the content plus this: a fit that left it
-    /// out would produce a column that clips its own content by exactly this much.
+    /// What a fit adds to the content: the control's own cell inset, which every cell and header
+    /// cell carries, and the one DIP of room for layout rounding. A fit that left either out would
+    /// produce a column that clips its own content.
     /// </summary>
-    private static double Inset(Table table) => table.CellPadding.Left + table.CellPadding.Right;
+    private static double Inset(Table table) => table.CellPadding.Left + table.CellPadding.Right + 1;
 
     // ------------------------------------------------------------------ what a fit measures
 
@@ -122,7 +122,7 @@ public class ColumnFitTests
         TestHost.RunAsync(async () =>
         {
             Column tight = Column("tight", 400);
-            tight.MinWidth = 124;
+            tight.MinWidth = 125;
             Column other = Column("other", 400);
             foreach (var column in new[] { tight, other })
                 column.Header = new Border { Width = 100, Height = 20 };
@@ -137,14 +137,14 @@ public class ColumnFitTests
             // A sort fills the width while automatic fill is on, and this is about the glyph.
             table.Layout = table.Layout with { IsAutomaticFillEnabled = false };
             table.FitColumns();
-            Assert.AreEqual(124d, TableHarness.EffectiveWidth(table, "tight"), 0d);
+            Assert.AreEqual(125d, TableHarness.EffectiveWidth(table, "tight"), 0d);
 
             table.Sort = new Sort(tight);
             await SettleAsync(table);
             var tightGlyph = Proof
                 .Descendants<FontIcon>(Proof.Descendant<Header.Cell>(table)!)
                 .Single();
-            Assert.AreEqual(124d, TableHarness.EffectiveWidth(table, "tight"), 0d, "no width changed");
+            Assert.AreEqual(125d, TableHarness.EffectiveWidth(table, "tight"), 0d, "no width changed");
             Assert.AreEqual(
                 tightGlyph.DesiredSize.Width,
                 GlyphSpace(tightGlyph),
@@ -491,22 +491,22 @@ public class ColumnFitTests
         TestHost.RunAsync(async () =>
         {
             Column a = Column("a", 200);
-            Border header = new() { Width = 176, Height = 20 };
+            Border header = new() { Width = 175, Height = 20 };
             a.Header = header;
             a.MinWidth = 80;
             Column b = Column("b", 200);
-            b.Header = new Border { Width = 276, Height = 20 };
+            b.Header = new Border { Width = 275, Height = 20 };
             Table table = Build(a, b);
             await TableHarness.LoadAsync(table);
             await SettleAsync(table);
 
-            header.Width = 76;
+            header.Width = 75;
             table.Width = 200;
             table.UpdateLayout();
             Assert.AreEqual(80d, TableHarness.EffectiveWidth(table, "a"), 0.01);
             Assert.AreEqual(120d, TableHarness.EffectiveWidth(table, "b"), 0.01);
 
-            header.Width = 276;
+            header.Width = 275;
             table.Width = 600;
             table.UpdateLayout();
             Assert.AreEqual(150d, TableHarness.EffectiveWidth(table, "a"), 0.01);

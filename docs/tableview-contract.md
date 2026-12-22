@@ -1471,7 +1471,8 @@ where auto-repeat does the work, and not as a menu item invoked once per step.
 automatic sizing mode. A fit considers only the header, visible rows, and one
 already-realized row above and below the viewport. This keeps longer off-screen
 values from taking space from the values the person is reading while allowing
-for a small scroll. It includes normal padding,
+for a small scroll. It includes normal padding and one DIP of room, so that
+layout rounding never cuts the widest value,
 and raises the result to that column's `MinWidth`. It MUST NOT enumerate source data
 solely to size columns, instantiate off-screen row templates, or maintain a
 hidden measurement table. A per-column fit changes only that column; it MUST

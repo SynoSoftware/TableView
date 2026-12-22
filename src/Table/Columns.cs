@@ -920,6 +920,9 @@ public sealed partial class Table
 
         if (!measured)
             return false;
+        // Layout rounds each edge of a cell to a whole pixel, which can take a pixel from a
+        // column exactly as wide as its widest value, and that value then ends in "…".
+        widest += 1;
         _fittedWidths[column] = column.Clamp(widest);
         if (filled)
             _emptyColumns.Remove(column);
