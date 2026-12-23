@@ -2,20 +2,20 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
+using Windows.System;
 
 namespace Syno.TableView.Body;
 
 /// <summary>
-/// Section 14's rectangle: the overlay it drives, the rows it covers, and the auto-scroll at
-/// the viewport edges. It decides coverage only; what coverage means for the selection is the
-/// table's, because only the table knows the modifier and the mode.
+/// Section 14's rectangle while it runs: the overlay it drives, the rows it covers, and the
+/// auto-scroll at the viewport edges. It decides coverage only; what coverage means for the
+/// selection is the table's, because only the table knows the modifier and the mode.
 /// </summary>
 /// <remarks>
 /// Coverage is reported as view indices, not items. Containers come and go under a gesture that
 /// auto-scrolls, so what is measurable changes; an index does not, and a row that has scrolled out
-/// keeps the membership it had. An index also survives a source update, which is the reason the
-/// table no longer cancels the gesture for one: the rectangle covers a band of the viewport, and
-/// which rows stand in that band afterwards is a question the table re-asks of the new view.
+/// keeps the membership it had. The gesture also runs on through a source update: the rectangle
+/// covers a band of the viewport, and the table asks again which rows stand in that band.
 /// </remarks>
 internal sealed class Marquee
 {
@@ -25,33 +25,45 @@ internal sealed class Marquee
     /// <summary>Vertical dips per tick at the very edge, scaled down across the band.</summary>
     private const double AutoScrollStepDips = 24;
 
+    private readonly ListView _rows;
+    private readonly ScrollViewer? _scroller;
+    private readonly FrameworkElement? _overlay;
     private readonly SortedSet<int> _covered = new();
-    private readonly DispatcherTimer _autoScroll = new();
+    private readonly DispatcherTimer _autoScroll = new() { Interval = TimeSpan.FromMilliseconds(50) };
 
     /// <summary>Moves the rectangle without a layout pass; its size is the layout part.</summary>
     private readonly TranslateTransform _overlayOffset = new();
-
-    private Action? _coverageChanged;
-    private ListView? _rows;
-    private ScrollViewer? _scroller;
-    private FrameworkElement? _overlay;
 
     /// <summary>
     /// The fixed corner, held in content coordinates. In viewport coordinates it would slide up the
     /// list as auto-scroll runs, and rows the user had already swept would fall back out.
     /// </summary>
-    private double _originContentY;
+    private readonly double _originContentY;
 
-    private double _originX;
+    private readonly double _originX;
     private Point _pointer;
+    private GestureKeys? _keys;
 
-    internal Marquee()
+    /// <param name="rows">The row surface.</param>
+    /// <param name="scroller">The rows' scroll viewer.</param>
+    /// <param name="overlay">The element that draws the rectangle.</param>
+    /// <param name="origin">The press position, relative to <paramref name="rows"/>.</param>
+    internal Marquee(ListView rows, ScrollViewer? scroller, FrameworkElement? overlay, Point origin)
     {
-        _autoScroll.Interval = TimeSpan.FromMilliseconds(50);
+        _rows = rows;
+        _scroller = scroller;
+        _overlay = overlay;
+        _originX = origin.X;
+        _originContentY = origin.Y + VerticalOffset();
+        _pointer = origin;
         _autoScroll.Tick += OnAutoScrollTick;
     }
 
-    internal bool IsActive { get; private set; }
+    /// <summary>Told when the covered rows changed. It can end the gesture.</summary>
+    internal required Action CoverageChanged { private get; init; }
+
+    /// <summary>Told when Escape was pressed.</summary>
+    internal required Action Escaped { private get; init; }
 
     /// <summary>The covered rows' view indices, ascending, so they are already in visual order.</summary>
     internal IReadOnlyCollection<int> CoveredIndices => _covered;
@@ -60,25 +72,9 @@ internal sealed class Marquee
 
     internal int HighestCovered => _covered.Max;
 
-    /// <param name="origin">The press position, relative to <paramref name="rows"/>.</param>
-    internal void Begin(
-        ListView rows,
-        ScrollViewer? scroller,
-        FrameworkElement? overlay,
-        Point origin,
-        Action coverageChanged
-    )
+    internal void Begin()
     {
-        _rows = rows;
-        _scroller = scroller;
-        _overlay = overlay;
-        _coverageChanged = coverageChanged;
-        _covered.Clear();
-        _originX = origin.X;
-        _originContentY = origin.Y + VerticalOffset();
-        _pointer = origin;
-        IsActive = true;
-
+        _keys = new GestureKeys(_rows, OnKey);
         if (_overlay is not null)
         {
             _overlay.RenderTransform = _overlayOffset;
@@ -90,47 +86,35 @@ internal sealed class Marquee
     /// <param name="pointer">The pointer position, relative to the row surface.</param>
     internal void Track(Point pointer)
     {
-        if (!IsActive)
-        {
-            return;
-        }
-
         _pointer = pointer;
-        Advance(alwaysReport: false);
+
+        // First, because the report can end the gesture, and the timer must not start after that.
         UpdateAutoScroll();
+        Advance(alwaysReport: false);
     }
 
     internal void End()
     {
-        if (!IsActive)
-        {
-            return;
-        }
-
-        IsActive = false;
+        _keys?.Stop();
         _autoScroll.Stop();
-        _covered.Clear();
-
         if (_overlay is not null)
         {
             _overlay.Visibility = Visibility.Collapsed;
         }
-
-        _coverageChanged = null;
-        _overlay = null;
-        _rows = null;
-        _scroller = null;
     }
 
     internal void Refresh()
     {
-        if (_rows is null)
-        {
-            return;
-        }
-
         _covered.RemoveWhere(index => index >= _rows.Items.Count);
         UpdateCoverage(CurrentRect());
+    }
+
+    private void OnKey(VirtualKey key)
+    {
+        if (key == VirtualKey.Escape)
+        {
+            Escaped();
+        }
     }
 
     // ------------------------------------------------------------------ geometry
@@ -142,7 +126,7 @@ internal sealed class Marquee
 
         if (UpdateCoverage(rect) || alwaysReport)
         {
-            _coverageChanged?.Invoke();
+            CoverageChanged();
         }
     }
 
@@ -169,7 +153,7 @@ internal sealed class Marquee
         // ContainerFromIndex for the row it last showed — at bounds from where that row used to be.
         // Measured: after scrolling 60 rows the panel's range was 51..73 while Children still held
         // a container claiming row 0, whose stale bounds took row 0 back out of the rectangle.
-        if (_rows?.ItemsPanelRoot is not ItemsStackPanel panel)
+        if (_rows.ItemsPanelRoot is not ItemsStackPanel panel)
         {
             return false;
         }
@@ -182,6 +166,7 @@ internal sealed class Marquee
         }
 
         bool changed = false;
+        double panelTop = panel.TransformToVisual(_rows).TransformPoint(default).Y;
         for (int index = first; index <= last; index++)
         {
             if (_rows.ContainerFromIndex(index) is not FrameworkElement container)
@@ -189,36 +174,17 @@ internal sealed class Marquee
                 continue;
             }
 
-            changed |= Intersects(rect, BoundsInRows(container))
+            // A row is a band across the whole row surface: how far the rectangle reaches across it,
+            // or beside its columns, says nothing about whether the row is in it. Inclusive, so a
+            // straight vertical drag, a rectangle with no width, still covers.
+            double top = panelTop + container.ActualOffset.Y;
+            changed |= rect.Top <= top + container.ActualHeight && top <= rect.Bottom
                 ? _covered.Add(index)
                 : _covered.Remove(index);
         }
 
         return changed;
     }
-
-    /// <summary>
-    /// The row's band across the whole row surface, rather than the container's own width. A
-    /// container is only as wide as the columns, and the space beside them is where the gesture
-    /// starts, so a rectangle drawn entirely in that space would meet no container at all. What a
-    /// rectangle spans vertically is what it covers: a row is a full-width band, and how far the
-    /// rectangle reaches across one says nothing about whether it is in it.
-    /// </summary>
-    private Rect BoundsInRows(FrameworkElement container)
-    {
-        Rect bounds = container
-            .TransformToVisual(_rows)
-            .TransformBounds(new Rect(0, 0, container.ActualWidth, container.ActualHeight));
-
-        return new Rect(0, bounds.Top, _rows?.ActualWidth ?? bounds.Width, bounds.Height);
-    }
-
-    /// <summary>
-    /// Inclusive on every edge. A straight vertical drag makes a zero-width rectangle, and an
-    /// exclusive test would report it as touching nothing.
-    /// </summary>
-    private static bool Intersects(Rect a, Rect b) =>
-        a.Left <= b.Right && b.Left <= a.Right && a.Top <= b.Bottom && b.Top <= a.Bottom;
 
     // ------------------------------------------------------------------ auto-scroll
 
@@ -228,8 +194,9 @@ internal sealed class Marquee
         {
             _autoScroll.Stop();
         }
-        else
+        else if (!_autoScroll.IsEnabled)
         {
+            // Starting a running timer restarts its interval, so a moving pointer would never scroll.
             _autoScroll.Start();
         }
     }
@@ -246,13 +213,18 @@ internal sealed class Marquee
         _scroller.ChangeView(null, _scroller.VerticalOffset + step, null, disableAnimation: true);
 
         // The rows realized by that scroll must exist before the rectangle is measured against them.
-        _rows?.UpdateLayout();
-        Advance(alwaysReport: false);
+        _rows.UpdateLayout();
+
+        // The layout can run the host's code, which can end the gesture.
+        if (_autoScroll.IsEnabled)
+        {
+            Advance(alwaysReport: false);
+        }
     }
 
     private double AutoScrollStep()
     {
-        if (_rows is null || _scroller is null)
+        if (_scroller is null)
         {
             return 0;
         }

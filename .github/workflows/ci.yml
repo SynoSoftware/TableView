@@ -1,0 +1,62 @@
+name: CI
+
+# check.ps1 pushes the branch `work`.
+on:
+  push:
+    branches: [main, work]
+
+permissions:
+  contents: read
+
+jobs:
+  # Each step runs although an earlier one failed, so one run reports every
+  # error that can be known.
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build the library and its tests
+        id: tests
+        run: dotnet build tests\TableViewTests.csproj -c Debug -p:Platform=x64
+
+      # The tests run unpackaged, so they load the Windows App Runtime that is
+      # installed on the machine, and the runner has none. The restored package
+      # carries the version the tests are built with. The framework comes first,
+      # because the others depend on it.
+      - name: Install the Windows App Runtime
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: |
+          Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue
+          $packages = Resolve-Path "$HOME\.nuget\packages\microsoft.windowsappsdk.runtime\*\tools\MSIX\win10-x64"
+          foreach ($name in '2', 'Main.2', 'Singleton.2', 'DDLM.2') {
+            Add-AppxPackage (Join-Path $packages "Microsoft.WindowsAppRuntime.$name.msix")
+          }
+
+      # Windows Server turns them off, and the table then slides no cell, so the
+      # tests of that motion could not run.
+      - name: Turn on Windows animations
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: |
+          $user32 = Add-Type -PassThru -Name User32 -Namespace Native -MemberDefinition '
+            [DllImport("user32.dll", SetLastError = true)]
+            public static extern bool SystemParametersInfoW(uint action, uint size, IntPtr value, uint flags);'
+          $setClientAreaAnimation = 0x1043
+          $saveAndAnnounce = 3
+          if (-not $user32::SystemParametersInfoW($setClientAreaAnimation, 0, 1, $saveAndAnnounce)) {
+            throw 'Windows did not turn its animations on.'
+          }
+
+      # tests/.runsettings leaves out the tests that inject mouse and keyboard input.
+      - name: Test
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        timeout-minutes: 10
+        run: dotnet test tests\TableViewTests.csproj -c Debug -p:Platform=x64 --no-build --logger "console;verbosity=normal"
+
+      - name: Build the sample
+        if: ${{ !cancelled() }}
+        run: dotnet build sample\TableViewSample.csproj -c Debug -p:Platform=x64

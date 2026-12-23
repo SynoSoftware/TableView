@@ -102,7 +102,7 @@ internal static class Menu
                 Item(
                     () => owner.Strings.FitColumn(active.Column.DisplayName),
                     Icons.FitColumn,
-                    () => owner.CanFitColumn(active),
+                    () => active.CanFit,
                     Close(() => owner.Fit(active))
                 )
             );
@@ -166,21 +166,12 @@ internal static class Menu
             )
         );
 
-        // No Narrow and no Widen. They stepped 8 DIPs, so widening the host's 150 DIP name column
-        // to something readable was thirteen invocations. That count came from the original host's
-        // own fitted width, and the harness that produced it has been deleted, so specification 10
-        // records the figure and nothing here reproduces it; what survives is the arithmetic, one
-        // invocation per 8 DIPs however far a column has to go. That is not a keyboard route to
-        // resizing, it is the appearance of one, and fitting reaches the outcome anyone actually
-        // wants in a single invocation. If continuous keyboard resizing is wanted it belongs on the
-        // focused header as a held key, where repeat does the work.
+        // No Narrow and no Widen: a step per invocation takes a dozen of them to make a name column
+        // readable, and fitting gets there in one. Continuous keyboard resizing, if it is wanted,
+        // belongs on the focused header as a held key, where repeat does the work.
 
-        // The column list, in this menu rather than in a submenu of it. A submenu is a second popup
-        // with its own dismissal, and MenuFlyoutSubItem exposes no way to refuse it: the root menu
-        // could be held open across a change and the list still collapsed underneath, so turning
-        // three columns on cost three trips back through Columns. Listed here there is one popup to
-        // hold open. It is also what the reference does — its column picker is a flat section of the
-        // same menu, not a nested one.
+        // The column list, in this menu rather than in a submenu of it: a submenu is a second popup
+        // whose close cannot be refused, so it would collapse after every column.
         menu.Items.Add(new MenuFlyoutSeparator());
 
         foreach (EffectiveColumn column in owner.EffectiveLayout.Order)
@@ -208,11 +199,7 @@ internal static class Menu
                 update();
             }
         }
-        menu.Opened += (_, _) =>
-        {
-            owner.TextChanged += Refresh;
-            Refresh(owner, EventArgs.Empty);
-        };
+        menu.Opened += (_, _) => owner.TextChanged += Refresh;
         menu.Closed += (_, _) => owner.TextChanged -= Refresh;
         return menu;
     }

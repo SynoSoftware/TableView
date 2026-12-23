@@ -5,8 +5,8 @@ namespace Syno.TableView;
 /// <summary>
 /// Section 5's identity rule: two items are one row when their keys are equal. Without a key
 /// selector an item is its own key and keys compare by reference; with one the key is the
-/// selector's, compared by the schema's comparer. The selector is installed once, so the instance
-/// is created empty and filled at schema capture.
+/// selector's, compared by the schema's comparer. The host names its key during setup, so the
+/// table creates the instance without one.
 /// </summary>
 internal sealed class ItemIdentity : IEqualityComparer<object>
 {
@@ -15,10 +15,10 @@ internal sealed class ItemIdentity : IEqualityComparer<object>
     internal IEqualityComparer<object> KeyComparer { get; private set; } =
         ReferenceEqualityComparer.Instance;
 
-    internal void Install(Func<object, object>? key, IEqualityComparer<object> comparer)
+    internal void SetKey(Func<object, object> key, IEqualityComparer<object> comparer)
     {
         _key = key;
-        KeyComparer = key is null ? ReferenceEqualityComparer.Instance : comparer;
+        KeyComparer = comparer;
     }
 
     /// <remarks>
@@ -42,23 +42,16 @@ internal sealed class ItemIdentity : IEqualityComparer<object>
 /// <remarks>
 /// Table owns the ordered published snapshot and change notifications.
 /// </remarks>
-internal sealed class SelectionState
+internal sealed class SelectionState(
+    ItemIdentity identity,
+    Func<object, int> indexOf,
+    Func<object, bool> isInteractive
+)
 {
-    private readonly ItemIdentity _identity;
-    private readonly Func<object, int> _indexOf;
-    private HashSet<object> _selected;
+    private readonly HashSet<object> _selected = new(identity);
 
-    internal SelectionState(ItemIdentity identity, Func<object, int> indexOf)
-    {
-        _identity = identity;
-        _indexOf = indexOf;
-        _selected = new HashSet<object>(identity);
-    }
-
+    /// <summary>Setup-only, as <see cref="Table.SelectionMode"/> enforces.</summary>
     internal ListViewSelectionMode Mode { get; set; } = ListViewSelectionMode.Extended;
-
-    /// <summary>Section 5's interaction predicate. Null means every item is interactive.</summary>
-    internal Func<object, bool>? CanInteract { get; set; }
 
     internal object? Current { get; private set; }
 
@@ -79,12 +72,7 @@ internal sealed class SelectionState
 
     internal void Restore(Checkpoint checkpoint, IReadOnlyList<object> view)
     {
-        Apply(
-            new List<object>(checkpoint.Items),
-            checkpoint.Current,
-            checkpoint.Anchor,
-            checkpoint.Focus
-        );
+        Apply(checkpoint.Items, checkpoint.Current, checkpoint.Anchor, checkpoint.Focus);
         Reconcile(view);
     }
 
@@ -93,18 +81,7 @@ internal sealed class SelectionState
 
     internal bool IsSelected(object item) => _selected.Contains(item);
 
-    internal IEnumerable<object> Items => _selected;
-
-    internal bool IsInteractive(object item) => CanInteract is null || CanInteract(item);
-
-    internal bool IsSame(object? a, object? b) =>
-        a is null || b is null ? a is null && b is null : _identity.Equals(a, b);
-
-    /// <summary>
-    /// Re-bucket the selected set after schema capture supplies the key selector. Reference hashes
-    /// taken before capture are stale once identity becomes key-based.
-    /// </summary>
-    internal void RehashIdentity() => _selected = new HashSet<object>(_selected, _identity);
+    internal IReadOnlyCollection<object> Items => _selected;
 
     // ------------------------------------------------------------------ pointer and keyboard
 
@@ -114,135 +91,87 @@ internal sealed class SelectionState
     /// </summary>
     internal void Select(object item, bool ctrl, bool shift, IReadOnlyList<object> view)
     {
-        if (!IsInteractive(item))
-        {
-            return;
-        }
-
-        if (Mode == ListViewSelectionMode.None)
-        {
-            Apply(new List<object>(), item, item, item);
-            return;
-        }
-
-        if (shift)
-        {
-            Range(item, add: ctrl, view);
-            return;
-        }
-
-        if (ctrl || Mode == ListViewSelectionMode.Multiple)
-        {
-            Toggle(item);
-            return;
-        }
-
-        Replace(item);
-    }
-
-    /// <summary>Plain replace: one row selected, and it becomes current, anchor, and focus.</summary>
-    internal void Replace(object item)
-    {
-        if (!IsInteractive(item))
-        {
-            return;
-        }
-
-        Apply(Limit(new List<object> { item }), item, item, item);
-    }
-
-    internal void Toggle(object item)
-    {
-        if (!IsInteractive(item))
-        {
-            return;
-        }
-
-        List<object> next = Mode == ListViewSelectionMode.Single ? new() : new(_selected);
-        if (_selected.Contains(item))
-        {
-            next.RemoveAll(candidate => _identity.Equals(candidate, item));
-        }
-        else
-        {
-            next.Add(item);
-        }
-
-        Apply(Limit(next), item, item, item);
-    }
-
-    internal void Navigate(object item, bool ctrl, bool shift, IReadOnlyList<object> view)
-    {
-        if (!IsInteractive(item))
+        if (!isInteractive(item))
         {
             return;
         }
 
         if (shift && AllowsMultiple)
         {
-            Range(item, add: ctrl, view);
-            return;
+            Extend(item, add: ctrl, view);
         }
-
-        if (ctrl || Mode == ListViewSelectionMode.Multiple)
+        else if (!shift && (ctrl || Mode == ListViewSelectionMode.Multiple))
         {
-            Apply(new List<object>(_selected), item, Anchor, item);
+            Toggle(item);
+        }
+        else
+        {
+            Replace(item);
+        }
+    }
+
+    internal void Navigate(object item, bool ctrl, bool shift, IReadOnlyList<object> view)
+    {
+        if (!isInteractive(item))
+        {
             return;
         }
 
-        Replace(item);
+        if (shift && AllowsMultiple)
+        {
+            Extend(item, add: ctrl, view);
+        }
+        else if (ctrl || Mode == ListViewSelectionMode.Multiple)
+        {
+            Current = item;
+            Focus = item;
+        }
+        else
+        {
+            Replace(item);
+        }
+    }
+
+    private void Replace(object item) => Apply(Limit([item]), item, item, item);
+
+    private void Toggle(object item)
+    {
+        List<object> next = Mode == ListViewSelectionMode.Single ? [] : [.. _selected];
+        if (!_selected.Contains(item))
+        {
+            next.Add(item);
+        }
+        else
+        {
+            next.RemoveAll(other => _selected.Comparer.Equals(other, item));
+        }
+
+        Apply(Limit(next), item, item, item);
     }
 
     /// <summary>
     /// The inclusive range from the anchor to <paramref name="item"/>. The anchor does not move,
     /// so a second Shift click re-projects the range instead of growing it.
     /// </summary>
-    internal void Range(object item, bool add, IReadOnlyList<object> view)
+    private void Extend(object item, bool add, IReadOnlyList<object> view)
     {
-        if (!IsInteractive(item))
-        {
-            return;
-        }
-
-        if (!AllowsMultiple)
-        {
-            if (Mode == ListViewSelectionMode.None)
-            {
-                Apply(new List<object>(), item, item, item);
-            }
-            else
-            {
-                Replace(item);
-            }
-            return;
-        }
-
-        int to = _indexOf(item);
+        int to = indexOf(item);
         if (to < 0)
         {
             return;
         }
 
         object anchor = Anchor ?? item;
-        int from = _indexOf(anchor);
+        int from = indexOf(anchor);
         if (from < 0)
         {
             from = to;
             anchor = item;
         }
 
-        (int low, int high) = from <= to ? (from, to) : (to, from);
-
-        List<object> next = add ? new List<object>(_selected) : new List<object>();
-        HashSet<object> seen = new(next, _identity);
-        for (int i = low; i <= high; i++)
-        {
-            if (IsInteractive(view[i]) && seen.Add(view[i]))
-            {
-                next.Add(view[i]);
-            }
-        }
-
+        // A row selected before keeps its place in the set, so adding it again changes nothing.
+        List<object> next = add ? [.. _selected] : [];
+        next.AddRange(Interactive(view, Math.Min(from, to), Math.Max(from, to)));
         Apply(next, item, anchor, item);
     }
 
@@ -254,74 +183,41 @@ internal sealed class SelectionState
             return;
         }
 
-        List<object> next = new();
-        foreach (object item in view)
-        {
-            if (IsInteractive(item))
-            {
-                next.Add(item);
-            }
-        }
-
+        List<object> next = [.. Interactive(view, 0, view.Count - 1)];
         object? current = Current ?? (next.Count > 0 ? next[0] : null);
         Apply(next, current, Anchor ?? current, Focus ?? current);
     }
 
-    internal void Clear() => Apply(new List<object>(), null, null, null);
+    internal void Clear() => Apply([], null, null, null);
 
     /// <summary>
     /// Section 14. The marquee's result replaces the selected packet and moves nothing else. The
     /// anchor especially must not move: a Shift marquee re-projects its range from that anchor on
     /// every pointer move, and an anchor that followed the result would walk with it.
     /// </summary>
-    internal void SetMarqueeSelection(List<object> items, IReadOnlyList<object> view) =>
-        Apply(ResolveSelection(items, null, view, out _), Current, Anchor, Focus);
+    internal void SetMarqueeSelection(IEnumerable<object> items, IReadOnlyList<object> view) =>
+        Apply(ResolveAll(items, view), Current, Anchor, Focus);
 
     // ------------------------------------------------------------------ programmatic and source
 
     /// <summary>
-    /// Resolve requested identities against the view, excluding duplicate,
-    /// unavailable and non-interactive items, then apply the mode limit in one step.
+    /// Select the requested rows the view has and the person may act on, within the mode's limit.
+    /// The first of them becomes current when <paramref name="current"/> is not one the view has.
     /// </summary>
     internal void SetSelection(
         IEnumerable<object> items,
-        object? currentItem,
+        object? current,
         IReadOnlyList<object> view
     )
     {
-        List<object> resolved = ResolveSelection(items, currentItem, view, out object? current);
-        current ??= resolved.Count > 0 ? resolved[0] : null;
-        Apply(resolved, current, current, current);
-    }
-
-    private List<object> ResolveSelection(
-        IEnumerable<object> items,
-        object? currentItem,
-        IReadOnlyList<object> view,
-        out object? current
-    )
-    {
-        HashSet<int> positions = new();
-        foreach (object item in items)
-        {
-            if (item is not null)
-            {
-                int index = _indexOf(item);
-                if (index >= 0 && IsInteractive(view[index]))
-                    positions.Add(index);
-            }
-        }
-
-        List<object> resolved = positions.Order().Select(index => view[index]).ToList();
-        int currentIndex = currentItem is null ? -1 : _indexOf(currentItem);
-        current =
-            currentIndex >= 0 && IsInteractive(view[currentIndex]) ? view[currentIndex] : null;
-        return Limit(resolved);
+        List<object> selected = ResolveAll(items, view);
+        object? row = Resolve(current, view) ?? selected.FirstOrDefault();
+        Apply(selected, row, row, row);
     }
 
     /// <summary>
-    /// Rehydrate tracked identities through the prepared index, prune what left or became
-    /// non-interactive, and repair current without scanning every displayed row.
+    /// Take the view's instances of the tracked rows, drop those that left or became
+    /// non-interactive, and repair the current row, without a scan of every displayed row.
     /// </summary>
     /// <param name="currentAt">Where the current row stood before the update, or -1 for a different list.</param>
     internal void Reconcile(
@@ -331,56 +227,78 @@ internal sealed class SelectionState
         int currentAt = -1
     )
     {
-        var kept = Limit(_selected.Select(Resolve).OfType<object>().OrderBy(_indexOf).ToList());
-        var current = Resolve(Current);
-        var anchor = Resolve(Anchor);
-        var focus = Resolve(Focus);
+        List<object> kept = ResolveAll(_selected, view);
+        object? current = Resolve(Current, view) ?? currentFallback;
+        object? focus = Resolve(Focus, view) ?? focusFallback;
 
-        current ??= currentFallback;
-        focus ??= focusFallback;
-
-        // A lost current falls back to the first retained selected item in current visual order.
-        if (Current is not null && current is null && kept.Count > 0)
+        // A lost current falls back to the first selected row that stays. Otherwise the row that
+        // took its place becomes current, or the last row when it was last.
+        if (Current is not null && current is null)
         {
-            current = kept[0];
+            current =
+                kept.Count > 0 ? kept[0]
+                : currentAt >= 0 && view.Count > 0
+                    ? Resolve(view[Math.Min(currentAt, view.Count - 1)], view)
+                : null;
         }
 
-        // Otherwise the row that took its place becomes current, or the last row when it was last.
-        if (Current is not null && current is null && currentAt >= 0 && view.Count > 0)
-        {
-            current = Resolve(view[Math.Min(currentAt, view.Count - 1)]);
-        }
-
-        Apply(kept, current, anchor, focus);
-
-        object? Resolve(object? item)
-        {
-            var index = item is null ? -1 : _indexOf(item);
-            return index >= 0 && index < view.Count && IsInteractive(view[index]) ? view[index] : null;
-        }
+        Apply(kept, current, Resolve(Anchor, view), focus);
     }
 
     // ------------------------------------------------------------------ internals
 
+    /// <summary>The position of a row the view has and the person may act on, or -1.</summary>
+    private int PositionOf(object? item, IReadOnlyList<object> view)
+    {
+        int index = item is null ? -1 : indexOf(item);
+        return index >= 0 && index < view.Count && isInteractive(view[index]) ? index : -1;
+    }
+
+    private object? Resolve(object? item, IReadOnlyList<object> view) =>
+        PositionOf(item, view) is var index and >= 0 ? view[index] : null;
+
+    /// <summary>The view's instances of <paramref name="items"/>, each once and in view order, within the mode's limit.</summary>
+    private List<object> ResolveAll(IEnumerable<object> items, IReadOnlyList<object> view)
+    {
+        List<int> positions = [];
+        foreach (object item in items)
+        {
+            if (PositionOf(item, view) is var index and >= 0)
+            {
+                positions.Add(index);
+            }
+        }
+
+        positions.Sort();
+        return Limit([.. positions.Distinct().Select(index => view[index])]);
+    }
+
+    private IEnumerable<object> Interactive(IReadOnlyList<object> view, int first, int last)
+    {
+        for (int index = first; index <= last; index++)
+        {
+            if (isInteractive(view[index]))
+            {
+                yield return view[index];
+            }
+        }
+    }
+
     private List<object> Limit(List<object> items) =>
         Mode switch
         {
-            ListViewSelectionMode.None => new List<object>(),
-            ListViewSelectionMode.Single when items.Count > 1 => new List<object> { items[0] },
+            ListViewSelectionMode.None => [],
+            ListViewSelectionMode.Single when items.Count > 1 => [items[0]],
             _ => items,
         };
 
     /// <summary>
     /// Always adopt the resolved instances, even when their identities are unchanged.
     /// </summary>
-    private void Apply(List<object> selected, object? current, object? anchor, object? focus)
+    private void Apply(IReadOnlyList<object> selected, object? current, object? anchor, object? focus)
     {
         _selected.Clear();
-        foreach (object item in selected)
-        {
-            _selected.Add(item);
-        }
-
+        _selected.UnionWith(selected);
         Current = current;
         Anchor = anchor;
         Focus = focus;

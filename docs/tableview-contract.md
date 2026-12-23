@@ -660,7 +660,8 @@ host's diagnostics section J checks exactly that.
 does.** The owner decided this on 17 December 2026, after a sort click on 79
 torrents stalled the table for 300 to 600 ms: "drop the animation on sort
 click". A sort command is a header click, the keyboard or menu sort, or the host
-assigning `Sort` or a `Layout` with a different sort. It moves almost every row
+assigning `Sort` or a `Layout` with a different sort. Clearing the sort is one
+too, by Clear sort, `ResetLayout` or hiding the sorted column. It moves almost every row
 on screen, and the list has no move, so each moved row fades out in one place
 and in at another; nobody can follow a row through that, and the person who
 sorted already knows the order changed. A live re-sort moves a few rows while
@@ -1145,11 +1146,12 @@ native glyph and preserves their native states, focus and automation. A checkbox
 must not add its standalone control minimum height to the table's own padding,
 because that makes one table's header taller than the other tables' headers.
 
-The retained row appearance has specific exceptions awaiting the
+The retained row appearance has one exception awaiting the
 [hands-on Fluent review](https://github.com/SynoSoftware/TinyTorrent2/blob/main/docs/contracts/architecture.md#decisions-still-open): no hover
-fill and square corners for edge-to-edge rows. Native row focus is enabled after
-the first product journey verified visible keyboard location, selection,
-Pause/Resume and focus recovery during refresh.
+fill. A selected row's fill keeps the platform's rounded corners and stands
+apart from its neighbours. Native row focus is enabled after the first product
+journey verified visible keyboard location, selection, Pause/Resume and focus
+recovery during refresh.
 The [integration record](tableview-implementation.md#keyboard-and-automation-integration)
 keeps broader automation and RTL verification separate from that narrow path.
 
@@ -1205,7 +1207,8 @@ Sorting requirements:
   changed, after a batch changes any active view-affecting value;
 - while a sort is applied, the view converges on the sorted order within a
   bounded interval, the settling interval. `SortInterval` sets it, and
-  `TimeSpan.Zero` restores immediate re-sorting. A sort by the column
+  `TimeSpan.Zero` restores immediate re-sorting. Changes that already wait when
+  it is set wait no longer than the new interval. A sort by the column
   registered with `Schema.Order` never settles: that order changes only when
   the host reorders, usually on the person's own command, so holding it would
   delay that command.
@@ -1664,8 +1667,9 @@ The control owns these generic messages without depending on product settings. T
 keeps generated UI self-contained while the host owns its column names and
 header content. Focus returns to the invoking header when the menu closes, in
 the state the request arrived in: a flyout restores focus itself but not with
-that state, so a menu opened by pointer and dismissed by invoking a command left
-a keyboard focus ring on the header.
+that state, which would leave a keyboard focus ring on the header after a menu
+opened by pointer. When the menu hid that column, focus goes to the header that
+took its place, because the platform would send it out of the table.
 
 The menu MUST prevent a state with zero visible columns, respect `CanHide`, and
 enable only commands that can currently change layout. It has no extension or
@@ -1730,7 +1734,8 @@ Keyboard selection:
 - Ctrl navigation moves current/focus without replacing selection or its anchor;
 - in `Multiple`, unmodified navigation likewise preserves selection;
 - Ctrl+A selects all rows when multiple selection is enabled;
-- Enter invokes the current row;
+- with no current row, a move by a row or a page starts at the focused row;
+- Enter invokes the current row, or the focused row when none is current;
 - Space selects the focused passive row using the mode's normal selection
   semantics and Ctrl/Shift modifiers; interactive cell controls retain Space.
 
@@ -1789,7 +1794,8 @@ input; it does not begin a marquee gesture.
 - the rectangle is drawn in an overlay above rows and below menus;
 - a plain marquee replaces selection with its intersected interactive rows;
 - Ctrl adds/toggles against the selection captured at gesture start;
-- Shift extends from the current anchor;
+- Shift extends from the current anchor, and without one selects the
+  intersected rows;
 - intersection with a realized row's band selects that row;
 - auto-scroll occurs near the top or bottom edge;
 - Escape cancels and restores the selection as it stood before the press, so a
@@ -1892,10 +1898,8 @@ Row-context behavior:
 - let the host synchronously construct and show a native `MenuFlyout` or
   `CommandBarFlyout` with domain-specific commands at that placement target.
 
-The control draws its own icons through the Glyphs library it references. A host
-building this row menu draws from the same set through `Segoe.Font` and the
-glyph names on the `Segoe` class, rather than through a path into the library's
-package or a theme key, which `Application.Current.Resources` cannot reach.
+The control draws its own icons from the Windows icon font and gives hosts no
+icon resources, so a host draws the icons of its row menu itself.
 
 The placement target is presentation context, not durable view-model state. A
 host forwards command intent to its view model but creates/shows the flyout

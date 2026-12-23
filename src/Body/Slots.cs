@@ -9,7 +9,7 @@ namespace Syno.TableView.Body;
 /// <remarks>
 /// Two threads share it without a lock. The UI thread reads the committed state, which slot each
 /// key has and where each slot stands in the view, at any time; <see cref="Commit"/> writes it on
-/// the UI thread after the view applied a preparation's edits. The preparation worker reads the
+/// the UI thread right before the view takes a preparation's edits. The preparation worker reads the
 /// committed state and writes only the rest: the numbering of the source, the order it prepares,
 /// the stale keys and the sort keys. The table runs one preparation at a time and commits only
 /// after it ended, so the two never write at once. A preparation the table discards leaves the
@@ -35,8 +35,12 @@ internal sealed class Slots
     /// <summary>Keys <see cref="Number"/> added to <see cref="_joined"/>, undone if it fails.</summary>
     private readonly List<object> _added = [];
 
-    /// <summary>Committed rows the numbered source no longer has, until a commit leaves them out of the view.</summary>
-    private readonly List<(int Slot, object Key)> _absent = [];
+    /// <summary>
+    /// The key of each committed slot a numbered source left out, until a commit finds the row back
+    /// in the source or out of the view. By slot, so sources that drop, bring back and drop a row
+    /// between two commits free its slot once.
+    /// </summary>
+    private readonly Dictionary<int, object> _absent = [];
 
     private readonly Stack<int> _free = new();
     private int _capacity;
@@ -106,8 +110,8 @@ internal sealed class Slots
         _identity.KeyOf(item) is { } key && _map.TryGetValue(key, out int slot) && _sourceAt[slot] >= 0 && !InView(slot);
 
     /// <summary>
-    /// Make the preparation's state the committed one. The table calls it on the UI thread right
-    /// after the view applied the preparation's edits, so the committed indices describe the view.
+    /// Make the preparation's state the committed one. The table calls it on the UI thread and then
+    /// applies the preparation's edits to the view, which the committed indices describe from then on.
     /// </summary>
     internal void Commit()
     {
@@ -135,27 +139,26 @@ internal sealed class Slots
 
         _joined.Clear();
 
-        int kept = 0;
-        for (int i = 0; i < _absent.Count; i++)
+        foreach ((int slot, object key) in _absent)
         {
-            (int slot, object key) = _absent[i];
-            if (_sourceAt[slot] >= 0)
+            bool back = _sourceAt[slot] >= 0;
+            if (!back && InView(slot))
             {
                 continue;
             }
 
-            if (InView(slot))
-            {
-                _absent[kept++] = _absent[i];
-            }
-            else if (remapped || _map.Remove(key))
+            _absent.Remove(slot);
+            if (!back)
             {
                 // A remapped map never had the key.
+                if (!remapped)
+                {
+                    _map.Remove(key);
+                }
+
                 _free.Push(slot);
             }
         }
-
-        _absent.RemoveRange(kept, _absent.Count - kept);
 
         if (_sorted)
         {
@@ -343,7 +346,7 @@ internal sealed class Slots
                 }
                 else
                 {
-                    _absent.Add((slot, key));
+                    _absent[slot] = key;
                 }
             }
 

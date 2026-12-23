@@ -4,8 +4,9 @@ TableView is a reusable WinUI 3 table control for large, changing collections
 with rich cells. The library is in [src](src/), its focused tests in
 [tests](tests/), and a demonstration host with diagnostic probes in
 [sample](sample/). [TableView.slnx](TableView.slnx) opens all three. TinyTorrent
-is the main host: it links this repository at its `lib\TableView`, so an edit
-here reaches TinyTorrent at once and is committed here, not there.
+is the main host: it pins one commit of this repository as the submodule
+`lib\TableView`. An edit is committed here, and reaches TinyTorrent when its pin
+moves to that commit.
 
 ## First directive: common sense above all
 
@@ -136,7 +137,9 @@ section 6.1 states how a language change reaches the table.
   [testing](docs/agents/testing.md#what-earns-a-test) decides.
 - **Owner ruling: "no build, no tests. unless i ask".** A build or test run
   costs minutes of the shared laptop, and the owner decides when one is worth
-  it. [Building](docs/agents/building.md) says how, and how a test run ends.
+  it. When the owner asks, `check.ps1` has GitHub compile and test the working
+  tree, which leaves the laptop free. [Building](docs/agents/building.md) says
+  how, when a local build is needed, and how a test run ends.
 - Before reporting work complete, do the
   [focused review passes](docs/agents/building.md#focused-review-passes).
 - State assumptions and verifiable success criteria before implementing.

@@ -3,7 +3,7 @@
     Everything the build generates goes under artifacts/ at the repository root, outside every
     project folder, so no project's default globs can read it back as source. A host that
     builds this library from its own tree, such as TinyTorrent through its lib/TableView
-    junction, finds this file first, so the library's output lands here too unless the host
+    submodule, finds this file first, so the library's output lands here too unless the host
     passes its own ArtifactsPath.
   -->
   <PropertyGroup>

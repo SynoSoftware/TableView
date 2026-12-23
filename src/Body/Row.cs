@@ -14,11 +14,8 @@ public sealed partial class Row : ContentControl
     /// <summary>
     /// Shown over a row the pointer could drag. A row is only as wide as its columns and the space
     /// beside them starts section 14's marquee instead, and nothing else marks that line: the row's
-    /// fill shows only while it is selected and hover is off. Measured once on the original host,
-    /// 56% of every row band was that space, read as a drag that had stopped working; that host's
-    /// diagnostics harness has been deleted, so section 14 records the figure and nothing here can
-    /// reproduce it. The reference shows its grab cursor for the same reason. Move rather than
-    /// Hand, because Hand promises a click.
+    /// fill shows only while it is selected and hover is off. Move rather than Hand, because Hand
+    /// promises a click.
     /// </summary>
     private static readonly InputSystemCursor MoveCursor = InputSystemCursor.Create(
         InputSystemCursorShape.SizeAll
@@ -122,7 +119,7 @@ public sealed partial class Row : ContentControl
     private void UpdateStates(object? item, bool useTransitions)
     {
         bool dragging = _owner is not null && _owner.IsDragging(item);
-        bool draggable = _owner is not null && item is not null && _owner.CanStartDrag(item);
+        bool draggable = _owner is not null && item is not null && _owner.ShowsDraggable(item);
         bool held = _owner is not null && _owner.ShowsHeld(item);
         if (_applied == (dragging, held, draggable))
         {

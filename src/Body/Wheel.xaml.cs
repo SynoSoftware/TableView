@@ -11,7 +11,6 @@ public sealed partial class Wheel : UserControl
 {
     private const double Spacing = 42;
     private readonly Table _owner;
-    private readonly Column _column;
     private readonly Popup _popup;
     private readonly FlyoutPresenter _presenter;
     private Order.Entry[] _entries = [];
@@ -19,11 +18,10 @@ public sealed partial class Wheel : UserControl
     private int _remainder;
     private readonly int _count;
 
-    internal Wheel(Table owner, Column column, int count)
+    internal Wheel(Table owner, int count)
     {
         InitializeComponent();
         _owner = owner;
-        _column = column;
         _count = count;
         Packet.Value = count;
         _presenter = new FlyoutPresenter
@@ -50,26 +48,26 @@ public sealed partial class Wheel : UserControl
         };
     }
 
-    internal void Begin(Order.Entry[] entries, double? average, Point origin)
+    internal void Begin(Order.Entry[] entries, double average, Point origin)
     {
         _entries = entries;
         _remainder = 0;
         _center = 0;
-        if (average is double value && entries.Length > 0)
+        if (entries.Length > 0)
         {
-            int index = Array.FindIndex(entries, entry => entry.Position >= value);
+            int index = Array.FindIndex(entries, entry => entry.Position >= average);
             if (index < 0)
             {
                 _center = entries.Length - .5;
             }
             else if (index == 0)
             {
-                _center = entries[0].Position == value ? 0 : -.5;
+                _center = entries[0].Position == average ? 0 : -.5;
             }
             else
             {
                 double previous = entries[index - 1].Position;
-                _center = index - 1 + (value - previous) / (entries[index].Position - previous);
+                _center = index - 1 + (average - previous) / (entries[index].Position - previous);
             }
         }
         _popup.XamlRoot = _owner.XamlRoot;
@@ -97,14 +95,12 @@ public sealed partial class Wheel : UserControl
     internal int? Track(Point point)
     {
         Marker.Visibility = Visibility.Collapsed;
-        if (_count == 0 || _entries.Length == 0)
+        if (_entries.Length == 0)
             return null;
         var local = Rail.TransformToVisual(null).Inverse.TransformPoint(point);
-        double x = local.X;
-        double y = local.Y;
-        if (x < 0 || x > Rail.ActualWidth || y < 0 || y > Rail.ActualHeight)
+        if (!Table.Covers(Rail, local))
             return null;
-        double position = _center + (y - Rail.ActualHeight / 2) / Spacing;
+        double position = _center + (local.Y - Rail.ActualHeight / 2) / Spacing;
         int gap = (int)Math.Round(position + .5);
         if (gap < 0 || gap > _entries.Length || Math.Abs(position - gap + .5) * Spacing > 16)
             return null;
@@ -198,10 +194,10 @@ public sealed partial class Wheel : UserControl
 
     internal void RefreshText(string destination)
     {
-        Heading.Text = _count == 0 ? _column.DisplayName : _owner.Strings.MoveItems(_count);
+        Heading.Text = _owner.Strings.MoveItems(_count);
         Destination.Text = destination;
         Hint.Text =
-            _count == 0 || _entries.Length == 0
+            _entries.Length == 0
                 ? _owner.Strings.BrowseOrder
                 : _owner.Strings.DragHint;
     }

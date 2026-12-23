@@ -69,12 +69,6 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
         Raise(CollectionChange.ItemRemoved, index);
     }
 
-    protected override void SetItem(int index, object? item)
-    {
-        base.SetItem(index, item);
-        Raise(CollectionChange.ItemChanged, index);
-    }
-
     /// <summary>
     /// Raise one notice with the one arguments object the view reuses, as WinUI's own vectors do
     /// (<c>DXamlCore::GetVectorChangedEventArgsFromPool</c>). A new object per notice gave every
@@ -179,10 +173,8 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     /// </summary>
     /// <remarks>
     /// A list that keeps a selection of its own drops a row from it on the row's removal, and a
-    /// reorder is a removal, so the table had to clear the list's selection and apply its own
-    /// again after every reconcile. That re-apply made the list scroll to the first selected row
-    /// with a forced layout in the reconcile's own tick, and the rows that scroll built took the
-    /// insert animation: blank for its first 300 ms.
+    /// reorder is a removal. Applying the table's selection to it again makes the list scroll to
+    /// the first selected row, with a forced layout.
     /// </remarks>
     public bool IsSelected(int index) =>
         index >= 0 && index < Count && index < _positions.Rows.Count && _isSelected(_positions.Rows[index]);
@@ -279,7 +271,7 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     internal void LetGo(int first, int last, int? pinned) => _positions.LetGo(first, last, pinned);
 
     /// <summary>
-    /// Show a hierarchy's rows after an update, and return whether any row joined, left or moved.
+    /// Show a hierarchy's rows after an update.
     /// The list is told, with notices at their positions, every row that leaves, joins or moves
     /// among the containers it holds, as <see cref="Changes"/> tells it for a flat table, and the
     /// change in count above its cache, as the flat table tells the membership inside its cache.
@@ -299,16 +291,12 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
     /// cache is told at the end instead, so a folder of any size that opens on screen costs notices
     /// only for the containers it moves.
     /// </remarks>
-    internal bool Show(Tree before, Tree.Grown grown, IReadOnlyList<int> realized, int cached)
+    internal void Show(Tree before, Tree.Grown grown, IReadOnlyList<int> realized, int cached)
     {
         Tree after = grown.Tree;
-        IReadOnlyList<Tree.Splice> splices = grown.Shown.Splices;
         _positions.Rows = after;
-        bool changed = false;
-        foreach (Tree.Splice splice in splices)
-            changed |= splice.Removed > 0 || splice.Inserted > 0;
-        if (!changed)
-            return false;
+        if (!grown.Shown.Moves)
+            return;
 
         // A container on a vacant position shows no row and takes no part.
         int end = Math.Min(Count, before.Count);
@@ -324,8 +312,8 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
         }
 
         if (held.Count == 0)
-            return true;
-        TellAbove(splices, top >= 0 ? top : held[0].At, held);
+            return;
+        TellAbove(grown.Shown.Splices, top >= 0 ? top : held[0].At, held);
         held.RemoveAll(container => container.At < 0);
 
         List<Run> runs = [];
@@ -345,8 +333,6 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
             stayed[r] = RemoveFromRun(after, runs[r], held);
         for (int r = 0; r < runs.Count; r++)
             InsertIntoRun(after, runs[r], stayed[r]);
-
-        return true;
     }
 
     /// <summary>
@@ -593,7 +579,7 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
         /// <summary>
         /// Move the placements with a notice, before the list reads it, so a container's position
         /// and its placement's stay equal: the list moves its containers by the same notices. A
-        /// placement whose position is removed or replaced leaves; its container, which may still
+        /// placement whose position is removed leaves; its container, which may still
         /// animate out, keeps it.
         /// </summary>
         internal void Told(CollectionChange kind, int index)
@@ -615,12 +601,9 @@ internal sealed class View : Collection<object?>, IBindableObservableVector, ISe
                 _placed.RemoveAt(found);
             }
 
-            if (kind == CollectionChange.ItemRemoved)
+            for (int i = from; i < _placed.Count; i++)
             {
-                for (int i = from; i < _placed.Count; i++)
-                {
-                    _placed[i].At--;
-                }
+                _placed[i].At--;
             }
         }
 

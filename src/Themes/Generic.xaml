@@ -26,17 +26,12 @@
             container the width of the viewport, and a press in the space between the two starts
             its rectangle. A full table has no other place to start one.
 
-            That space has to be visible, or it reads as a drag that stopped working. Measured once
-            on the original host at 2,538 wide with 1,120-wide rows: 56% of every row band started a
-            rectangle, and nothing on screen marked the line, because the row's own fill shows only
-            when it is selected and hover is off by the owner's ruling. That host's diagnostics
-            harness has been deleted, so specification 14 records the figure and nothing reproduces
-            it now. RowVisual sets the move cursor over a row that can be dragged, so the
-            pointer itself shows where the columns end, the way the reference's grab cursor does.
+            That space has to be visible, or it reads as a drag that stopped working, and the row's
+            own fill marks it only when the row is selected, because hover is off by the owner's
+            ruling. So the row sets the move cursor over a row that can be dragged, and the pointer
+            itself shows where the columns end.
         -->
     <Setter Property="HorizontalAlignment" Value="Left" />
-    <!-- Rows sit edge to edge, so a rounded corner lands on the seam with the row above. -->
-    <Setter Property="CornerRadius" Value="0" />
     <Setter Property="UseSystemFocusVisuals" Value="True" />
   </Style>
 
@@ -133,7 +128,11 @@
               </Style>
             </Grid.Resources>
             <Border Padding="{TemplateBinding Padding}">
-              <header:Content>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <ContentPresenter
                   x:Name="PART_Header"
                   Foreground="{TemplateBinding Foreground}"
@@ -148,6 +147,7 @@
                             -->
                 <FontIcon
                   x:Name="PART_SortGlyph"
+                  Grid.Column="1"
                   Margin="4,0,0,0"
                   FontSize="14"
                   Glyph="&#xE70E;"
@@ -156,7 +156,7 @@
                   AutomationProperties.AccessibilityView="Raw"
                   Visibility="Collapsed"
                 />
-              </header:Content>
+              </Grid>
             </Border>
 
             <!--
@@ -277,22 +277,16 @@
               </Grid>
 
               <!--
-                                Section 10's resize guide. The width used to change on every
-                                pointer move, and each move re-measured every realized row: the
-                                owner watched the table fall to about two frames a second, with the
-                                pointer itself no longer tracking. The width now lands once, on
-                                release, and this line is the whole of what the drag costs — one
-                                element moving, whatever the table is holding.
+                                Section 10's resize guide. The width lands once, on release, because
+                                each new width measures every realized row again, so this line is all
+                                that moves with the pointer. It is a hairline without the insertion
+                                marker's cap, because it shows where an edge will land and not where a
+                                column will drop.
 
-                                A hairline with a halo, and deliberately not the insertion marker's
-                                silhouette. That marker promises "the column will drop here" and
-                                carries a cap to say so; this one promises "the edge will land
-                                here". Two different promises should not share a picture.
-
-                                In a Popup because the line has to cross the rows and the strip
-                                clips its own children. The offsets are measured from the strip's
-                                top-left, which is the table's, so a line the table's own height
-                                spans the header and every row below it.
+                                In a Popup because the line has to cross the rows and the strip clips
+                                its own children. The offsets are measured from the strip's top-left,
+                                which is the table's, so a line the table's own height spans the header
+                                and every row below it.
                             -->
               <primitives:Popup x:Name="PART_ResizeGuide" IsLightDismissEnabled="False">
                 <Grid
@@ -313,13 +307,10 @@
 
   <Style TargetType="local:Table">
     <Setter Property="IsTabStop" Value="False" />
-    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-    <Setter Property="VerticalContentAlignment" Value="Stretch" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="local:Table">
           <Grid
-            x:Name="PART_Root"
             Background="{TemplateBinding Background}"
             BorderBrush="{TemplateBinding BorderBrush}"
             BorderThickness="{TemplateBinding BorderThickness}"
@@ -372,27 +363,18 @@
                   <ItemsPanelTemplate>
                     <!--
                                             Half a viewport of rows realized beyond the visible
-                                            ones, not the default four viewports. Measured with the
-                                            original host: 77 containers realized for 17 rows on
-                                            screen at the default, 36 at one viewport. Every
+                                            ones, not the default four viewports. Every
                                             realized row is bound to its item and pays for each
                                             update the source sends, whether it is on screen or not.
                                             RealizedItems reports these rows, so a host that loads
                                             data for them loads it for this margin too.
                                         -->
                     <!--
-                                            KeepScrollOffset: a reorder moves rows through a fixed
-                                            viewport and never the viewport. The default,
-                                            KeepItemsInView, shifts the scroll offset to keep the
-                                            first visible row where it was whenever rows are
-                                            removed or inserted above it, and a sort by a live value
-                                            does that on every settle, for every realized row that
-                                            changes place. The owner saw the result while sweeping a
-                                            marquee over a table sorted by speed: the rectangle's
-                                            fixed corner, which is a point in the scrolled content,
-                                            jumped up and down with the row the panel was following.
-                                            Under a live sort the viewport is the thing to hold
-                                            still; rows moving through it is what the sort means.
+                                            KeepScrollOffset: a reorder moves rows through a fixed viewport.
+                                            The default, KeepItemsInView, shifts the scroll offset to keep the
+                                            first visible row in place whenever rows above it come or go, so a
+                                            live sort would scroll the table at every settle, and a marquee's
+                                            fixed corner, a point in the scrolled content, would jump with it.
                                         -->
                     <ItemsStackPanel
                       Orientation="Vertical"
@@ -411,33 +393,18 @@
               />
 
               <!--
-                                Section 14's rectangle, sized and positioned by the gesture over
-                                the row surface: a faint neutral surface, and nothing else, so the
-                                rectangle looks like the selection it is making. In this table a
-                                selected row's fill is neutral and nothing in its selection is
-                                accent-coloured, the owner having ruled the accent bar out, so an
-                                accent rectangle was the one accent-coloured piece of the selection
-                                language; Explorer's rubber band is accent because Explorer's
-                                selected items are. The platform's selection rectangle also draws
-                                a line around its surface; the owner ruled that out here, so the
-                                surface carries the shape alone.
+                                Section 14's rectangle, sized and positioned by the gesture over the
+                                row surface: a faint neutral surface without a line, like a selected
+                                row's fill, because by the owner's ruling nothing in this table's
+                                selection carries the accent colour.
 
-                                A neutral highlight is a light wash of the foreground colour, and
-                                the primary text brush is the one platform brush that carries the
-                                foreground colour in every theme: 89% black in Light, white in
-                                Dark, and the window text colour in a contrast theme. At this
-                                element opacity that is a 12% to 14% wash in all three, under
-                                which row text keeps at least 10:1. Name the brush, never its
-                                colour key: the contrast dictionary's TextFillColorPrimary colour
-                                is a red placeholder, and only the brush points at the window
-                                text colour. The list-highlight brushes
-                                carry their own 20% only in Light and Dark; in a contrast theme
-                                they resolve to the opaque highlight colour, and the opacity that
-                                gave 14% there gave a 70% wash that hid the text under it. Over
-                                the rows it has selected in a contrast theme the rectangle is still
-                                hard to tell from them, because the highlight is what a selected
-                                row is there; that is accepted, since the rows the rectangle covers
-                                are selected as it covers them, and that, not the surface, is the
+                                The primary text brush is the platform brush that carries the
+                                foreground colour in every theme, and at this opacity row text under it
+                                stays readable in all of them. Name the brush, never its colour key:
+                                the contrast dictionary's TextFillColorPrimary colour is a red
+                                placeholder. The list-highlight brushes turn opaque in a contrast
+                                theme and would hide the text. There the rectangle is hard to tell from
+                                the rows it selected, which is accepted: the rows' own selection is the
                                 feedback section 19 requires to read without colour.
                             -->
               <Grid

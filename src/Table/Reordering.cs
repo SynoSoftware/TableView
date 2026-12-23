@@ -1,32 +1,63 @@
-using System.Globalization;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Automation.Peers;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Windows.Foundation;
-using Windows.System;
 
 namespace Syno.TableView;
 
+/// <summary>Section 16's row drag: which rows can be dragged, and the request a drop makes.</summary>
 public sealed partial class Table
 {
     private Order? _order;
-    private Body.Wheel? _wheel;
-    private Order.Entry[] _dragOrder = [];
-    private Order.Entry[] _remaining = [];
-    private IReadOnlyList<object> _dragPacket = Array.Empty<object>();
-    private int? _gap;
-    private UIElement? _inputRoot;
-    private XamlRoot? _dragRoot;
-    private ScrollViewer? _dragScroller;
-    private ScrollMode _scrollMode;
+
+    /// <summary>The row drag under way, or null.</summary>
+    private Body.Drag? _drag;
+
+    /// <summary>
+    /// Whether dragging the selected rows would move any. Every selected row on screen asks, and
+    /// the answer can walk the whole selection, so it stands until the rows read their look again.
+    /// </summary>
+    private bool? _packetMoves;
 
     /// <summary>
     /// Requests a host-owned reorder after the gesture completes. TableView does not mutate
     /// the source or infer whether the host accepts the request.
     /// </summary>
     public event EventHandler<ReorderRequestedEventArgs>? ReorderRequested;
+
+    /// <summary>
+    /// Off by default, and the asymmetry with the marquee is sayable: a reorder is a domain request
+    /// and means something only where the host owns an order, which most tables do not.
+    /// </summary>
+    public static readonly DependencyProperty CanReorderProperty = DependencyProperty.Register(
+        nameof(CanReorder),
+        typeof(bool),
+        typeof(Table),
+        new PropertyMetadata(false, OnReorderChanged)
+    );
+
+    public bool CanReorder
+    {
+        get => (bool)GetValue(CanReorderProperty);
+        set => SetValue(CanReorderProperty, value);
+    }
+
+    /// <summary>
+    /// Section 5.3: withdrawing reordering mid-drag cancels it, and raises no request. Either way
+    /// the rows re-read whether they can be dragged, because the cursor they show says so.
+    /// </summary>
+    private static void OnReorderChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not Table table)
+        {
+            return;
+        }
+
+        if (!(bool)e.NewValue)
+        {
+            table.CancelDrag();
+        }
+
+        table.RefreshRowVisuals();
+    }
 
     internal void SetOrder(Order order)
     {
@@ -35,216 +66,70 @@ public sealed partial class Table
         _order = order;
     }
 
+    /// <summary>Whether a drag may start on this row, asked of the host now.</summary>
     internal bool CanStartDrag(object item)
     {
-        var order = _order;
-        if (_hierarchy is not null || order is null || !CanReorder || !IsInteractive(item))
-            return false;
-        var participates = _selection.IsSelected(item)
-            ? SelectedItems.Any(selected => IsInteractive(selected) && order.Contains(selected))
-            : order.Contains(item);
-        return participates && order.CanReorder;
+        _packetMoves = null;
+        return ShowsDraggable(item);
     }
+
+    /// <summary>
+    /// Whether the row shows the move cursor: <see cref="CanStartDrag"/>, with the selection's
+    /// answer as the rows last read it.
+    /// </summary>
+    internal bool ShowsDraggable(object item)
+    {
+        if (_hierarchy is not null || _order is not { } order || !CanReorder || !IsInteractive(item))
+            return false;
+        return _selection.IsSelected(item)
+            ? _packetMoves ??= order.CanReorder
+                && SelectedItems.Any(selected => IsInteractive(selected) && order.Contains(selected))
+            : order.Contains(item) && order.CanReorder;
+    }
+
+    internal bool IsDragging(object? item) => item is not null && _drag?.Moves(item) == true;
 
     private Point ToRoot(Point point) => _surface!.TransformToVisual(null).TransformPoint(point);
 
-    private void BeginDrag(object item)
+    private void BeginDrag(object item, Point origin)
     {
-        _dragOrder = _order!.Capture(_identity);
-        var selected = new HashSet<object>(
-            _selection.IsSelected(item) ? SelectedItems : new[] { item },
-            _identity
-        );
-        var packet = new List<object>();
-        var remaining = new List<Order.Entry>();
-        double total = 0;
-        foreach (var entry in _dragOrder)
-        {
-            if (selected.Contains(entry.Item) && IsInteractive(entry.Item))
-            {
-                packet.Add(entry.Item);
-                total += entry.Position;
-            }
-            else
-            {
-                remaining.Add(entry);
-            }
-        }
-        _dragPacket = packet.ToArray();
-        _remaining = remaining.ToArray();
-        double? average = packet.Count == 0 ? null : total / packet.Count;
-        _gesture = RowGesture.RowDrag;
-        _dragScroller = InnerScrollViewer();
-        if (_dragScroller is not null)
-        {
-            _scrollMode = _dragScroller.VerticalScrollMode;
-            _dragScroller.VerticalScrollMode = ScrollMode.Disabled;
-        }
-        _wheel = new Body.Wheel(this, _order.Column, packet.Count);
-        _wheel.Begin(_remaining, average, ToRoot(_gestureOrigin));
-        _inputRoot = XamlRoot.Content;
-        _inputRoot.AddHandler(
-            UIElement.PointerWheelChangedEvent,
-            new PointerEventHandler(OnWheelChanged),
-            true
-        );
-        _inputRoot.PreviewKeyDown += OnDragKey;
-        _dragRoot = XamlRoot;
-        _dragRoot.Changed += OnRootChanged;
-        SetDestination(null);
-        RowVisualsChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void OnWheelChanged(object sender, PointerRoutedEventArgs e)
-    {
-        if (_gesture != RowGesture.RowDrag)
+        Order.Entry[] order = _order!.Capture(Identity);
+        HashSet<object> selected = new(_selection.IsSelected(item) ? SelectedItems : new[] { item }, Identity);
+        Order.Entry[] packet = order
+            .Where(entry => selected.Contains(entry.Item) && IsInteractive(entry.Item))
+            .ToArray();
+        // A host can number a row that its order does not list; then there is nothing to move.
+        if (packet.Length == 0)
             return;
-        e.Handled = true;
-        var point = e.GetCurrentPoint(_surface);
-        if (!point.Properties.IsHorizontalMouseWheel)
-            SetDestination(
-                _wheel!.Scroll(point.Properties.MouseWheelDelta, ToRoot(point.Position))
-            );
+
+        _drag = new Body.Drag(this, order, packet, InnerScrollViewer());
+        _drag.Begin(ToRoot(origin));
+        RefreshRowVisuals();
     }
 
-    private void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => CancelDrag();
-
-    private void OnDragKey(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key is VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu)
-            return;
-        if (e.Key == VirtualKey.Escape)
-            e.Handled = true;
-        CancelDrag();
-    }
-
-    private void EndDrag()
-    {
-        _wheel?.End();
-        _wheel = null;
-        if (_dragScroller is not null)
-        {
-            _dragScroller.VerticalScrollMode = _scrollMode;
-            _dragScroller = null;
-        }
-        if (_inputRoot is not null)
-        {
-            _inputRoot.RemoveHandler(
-                UIElement.PointerWheelChangedEvent,
-                new PointerEventHandler(OnWheelChanged)
-            );
-            _inputRoot.PreviewKeyDown -= OnDragKey;
-            _inputRoot = null;
-        }
-        if (_dragRoot is not null)
-        {
-            _dragRoot.Changed -= OnRootChanged;
-            _dragRoot = null;
-        }
-        _dragOrder = [];
-        _remaining = [];
-        _dragPacket = Array.Empty<object>();
-        _gap = null;
-        RefreshDestination();
-    }
-
-    private bool IsDragCurrent()
-    {
-        if (!CanReorder || _order is null || _dragPacket.Any(item => !IsInteractive(item)))
-            return false;
-        var current = _order.Capture(_identity);
-        if (current.Length != _dragOrder.Length)
-            return false;
-        for (int index = 0; index < current.Length; index++)
-        {
-            if (
-                !ReferenceEquals(current[index].Item, _dragOrder[index].Item)
-                || current[index].Position != _dragOrder[index].Position
-            )
-                return false;
-        }
-        return true;
-    }
-
+    /// <summary>End a drag whose destinations an update has made stale.</summary>
     private void ReconcileDrag()
     {
-        if (_gesture == RowGesture.RowDrag && !IsDragCurrent())
+        if (_drag is not null && !IsDragCurrent(_drag))
             CancelGesture();
     }
 
-    private void CompleteDrag(Point point)
+    private bool IsDragCurrent(Body.Drag drag) =>
+        CanReorder && _order is { } order && drag.IsCurrent(order.Capture(Identity));
+
+    /// <param name="point">The drop position in the window.</param>
+    private void CompleteDrag(Body.Drag drag, Point point)
     {
-        int? gap = _wheel!.Track(point);
-        object? before =
-            gap is int index && index < _remaining.Length ? _remaining[index].Item : null;
-        var packet = _dragPacket;
-        bool requested =
-            gap.HasValue && packet.Count > 0 && IsDragCurrent() && !KeepsOrder(packet, before);
+        drag.Track(point);
+        ReorderRequestedEventArgs? request = IsDragCurrent(drag) ? drag.Drop() : null;
         CancelGesture();
-        if (requested)
-            ReorderRequested?.Invoke(this, new ReorderRequestedEventArgs(packet, before));
+        if (request is not null)
+            ReorderRequested?.Invoke(this, request);
     }
 
-    private bool KeepsOrder(IReadOnlyList<object> packet, object? before)
+    internal void CancelDrag()
     {
-        int start = Array.FindIndex(_dragOrder, entry => _identity.Equals(entry.Item, packet[0]));
-        for (int index = 0; index < packet.Count; index++)
-        {
-            if (
-                start + index >= _dragOrder.Length
-                || !_identity.Equals(_dragOrder[start + index].Item, packet[index])
-            )
-                return false;
-        }
-        int next = start + packet.Count;
-        return _identity.Equals(next < _dragOrder.Length ? _dragOrder[next].Item : null, before);
-    }
-
-    internal bool IsDragging(object? item) =>
-        _gesture == RowGesture.RowDrag && item is not null && _dragPacket.Contains(item, _identity);
-
-    private void SetDestination(int? gap)
-    {
-        _gap = gap;
-        RefreshDestination();
-    }
-
-    private void RefreshDestination()
-    {
-        string status = string.Empty;
-        if (_gesture == RowGesture.RowDrag)
-        {
-            if (_dragPacket.Count == 0 || _remaining.Length == 0)
-                status = Strings.NothingToMove;
-            else if (_gap is not int index)
-                status = Strings.ChoosePosition;
-            else if (index == _remaining.Length)
-                status = Strings.DropAtEnd;
-            else
-                status = string.Format(
-                    CultureInfo.CurrentCulture,
-                    Strings.DropBeforeRow,
-                    _remaining[index].Position
-                );
-            _wheel!.RefreshText(status);
-        }
-        if (AutomationProperties.GetItemStatus(this) == status)
-            return;
-        AutomationProperties.SetItemStatus(this, status);
-        if (status.Length > 0)
-            FrameworkElementAutomationPeer
-                .FromElement(this)
-                ?.RaiseNotificationEvent(
-                    AutomationNotificationKind.Other,
-                    AutomationNotificationProcessing.MostRecent,
-                    status,
-                    "TableViewRowDrag"
-                );
-    }
-
-    private void CancelDrag()
-    {
-        if (_gesture == RowGesture.RowDrag)
+        if (_drag is not null)
             CancelGesture();
     }
 }

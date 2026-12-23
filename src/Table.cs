@@ -21,7 +21,8 @@ public sealed partial class Table : Control
     private const string PlaceholderPartName = "PART_Placeholder";
     private const string MarqueeOverlayPartName = "PART_MarqueeOverlay";
 
-    private readonly ItemIdentity _identity = new();
+    /// <summary>What makes two items one row: the key <see cref="Schema{TRow}"/> names, or the reference.</summary>
+    internal ItemIdentity Identity { get; } = new();
 
     private readonly Body.Source _source;
     private readonly Body.View _view;
@@ -34,21 +35,20 @@ public sealed partial class Table : Control
     private FrameworkElement? _marqueeOverlay;
 
     private bool _schemaCaptured;
-    private ColumnLayout? _pendingLayout;
     private double? _pendingScroll;
 
     public Table()
     {
         DefaultStyleKey = typeof(Table);
-        _selection = new SelectionState(_identity, IndexInView) { CanInteract = IsInteractive };
+        _selection = new SelectionState(Identity, IndexInView, IsInteractive);
         _view = new Body.View(_selection.IsSelected, () => _selection.Items.Select(IndexInView));
-        _held = new HashSet<object>(_identity);
-        _released = new Dictionary<object, (bool Present, long Named)>(_identity);
+        _released = new Dictionary<object, (bool Present, long Named)>(Identity);
         _source = new Body.Source(DispatcherQueue);
         _source.SnapshotChanged += OnSnapshotChanged;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
-        SizeChanged += OnFillSizeChanged;
+        _fill = new Fill(this);
+        SizeChanged += _fill.OnSizeChanged;
     }
 
     /// <summary>
@@ -70,108 +70,6 @@ public sealed partial class Table : Control
     /// <summary>The effective layout read by the header panel and every realized row panel.</summary>
     internal EffectiveLayout EffectiveLayout { get; } = new();
 
-    /// <summary>
-    /// The layout snapshot, as data the host can store. Reading gives an independent
-    /// snapshot of the overrides only; assigning restores one defensively — unknown, stale, or
-    /// impossible entries are ordinary compatibility input, recovered as section 18 defines, not a
-    /// configuration error.
-    /// </summary>
-    /// <remarks>
-    /// The setter is silent: it never raises <see cref="LayoutChanged"/>, because the host that
-    /// applied it is the host that would be told. Assigned before the first <c>Loaded</c> it is
-    /// held and resolved immediately after schema capture, so a saved layout can be restored at
-    /// construction.
-    /// <para>
-    /// A column with no <see cref="Column.Id"/> is not persisted: it appears in neither the
-    /// order nor the override maps, and a restore leaves it in the declared order after every
-    /// column the snapshot did name.
-    /// </para>
-    /// </remarks>
-    public ColumnLayout Layout
-    {
-        get
-        {
-            if (!_schemaCaptured && _pendingLayout is not null)
-            {
-                ColumnLayout pending = CopyLayout(_pendingLayout);
-                return _hasPendingSort
-                    ? pending with
-                    {
-                        SortColumnId = _pendingSort?.Column.Id,
-                        SortDirection = _pendingSort?.Direction ?? SortDirection.Ascending,
-                    }
-                    : pending;
-            }
-            List<string> order = new();
-            Dictionary<string, bool> visibility = new(StringComparer.Ordinal);
-
-            if (_schemaCaptured)
-            {
-                foreach (EffectiveColumn column in EffectiveLayout.Order)
-                {
-                    if (column.Id is not string id)
-                    {
-                        continue;
-                    }
-
-                    order.Add(id);
-
-                    if (
-                        column.VisibilityOverride is bool visible
-                        && visible != column.IsBaselineVisible
-                    )
-                    {
-                        visibility[id] = visible;
-                    }
-                }
-            }
-            else
-            {
-                foreach (Column column in Columns)
-                {
-                    if (column.Id is string id)
-                    {
-                        order.Add(id);
-                    }
-                }
-            }
-
-            Sort? sort = Sort;
-            return new ColumnLayout(
-                order,
-                visibility,
-                sort?.Column.Id,
-                sort?.Direction ?? SortDirection.Ascending,
-                IsAutomaticFillEnabled
-            );
-        }
-        set
-        {
-            ArgumentNullException.ThrowIfNull(value);
-
-            if (!_schemaCaptured)
-            {
-                _pendingLayout = CopyLayout(value);
-                _pendingSort = null;
-                _hasPendingSort = false;
-                return;
-            }
-
-            ApplyLayoutCore(value, rebuild: true);
-        }
-    }
-
-    private static ColumnLayout CopyLayout(ColumnLayout value) =>
-        new(
-            value.Order?.ToArray() ?? Array.Empty<string>(),
-            value.VisibilityOverrides is null
-                ? new Dictionary<string, bool>()
-                : new Dictionary<string, bool>(value.VisibilityOverrides),
-            value.SortColumnId,
-            value.SortDirection,
-            value.IsAutomaticFillEnabled
-        );
-
     protected override void OnApplyTemplate()
     {
         base.OnApplyTemplate();
@@ -185,8 +83,8 @@ public sealed partial class Table : Control
         if (_headerStrip is not null)
         {
             _headerStrip.Attach(this);
-            _headerStrip.SizeChanged += OnFillSizeChanged;
-            QueueFill();
+            _headerStrip.SizeChanged += _fill.OnSizeChanged;
+            _fill.Queue();
         }
 
         if (_surface is not null)
@@ -207,9 +105,8 @@ public sealed partial class Table : Control
     {
         DetachInput();
 
-        LayoutUpdated -= OnFillLayout;
         if (_headerStrip is not null)
-            _headerStrip.SizeChanged -= OnFillSizeChanged;
+            _headerStrip.SizeChanged -= _fill.OnSizeChanged;
         if (_surface is not null)
         {
             _surface.ContainerContentChanging -= OnRowsRealizing;
@@ -242,10 +139,7 @@ public sealed partial class Table : Control
         _viewReady?.TrySetCanceled();
         _detached = true;
         QueueRealized();
-        LayoutUpdated -= OnFillLayout;
-        StopWatchingVisibility();
-        _resizeDue?.Stop();
-        _fillDelay?.Stop();
+        _fill.Unload();
 
         // A table taken out of the tree sees no exit, and nothing points at rows it no longer shows.
         _pointerOver = false;
@@ -253,6 +147,7 @@ public sealed partial class Table : Control
         _menuRow = null;
         _scrolling = false;
         _ownScroll = false;
+        _hierarchy?.Suspend();
         _source.Suspend();
         if (_surface is not null)
             _surface.ItemsSource = null;
@@ -268,8 +163,10 @@ public sealed partial class Table : Control
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        WatchVisibility();
-        QueueFill();
+        _fill.Load();
+        // The child collections the hierarchy follows report themselves; plain ones change only
+        // through a refresh or new roots, which the table kept while it was away.
+        _hierarchy?.Resume();
         _source.Resume();
         _detached = false;
         if (_surface is not null)
@@ -321,14 +218,6 @@ public sealed partial class Table : Control
     }
 
     /// <summary>
-    /// A stable key per item, from <see cref="Schema{TRow}"/>. Without one identity is
-    /// object reference.
-    /// </summary>
-    internal Func<object, object>? ItemKey { get; set; }
-
-    internal IEqualityComparer<object> KeyComparer { get; set; } = EqualityComparer<object>.Default;
-
-    /// <summary>
     /// Which items the user may act on, from <see cref="Schema{TRow}"/>. Null means all of them.
     /// The predicate is fixed; what it answers for an item need not be, and the table does not
     /// watch for that. Section 5.3's rule covers it: after a change to anything the predicate
@@ -355,14 +244,11 @@ public sealed partial class Table : Control
         _schemaCaptured = true;
         Columns.CollectionChanged += OnColumnsMutatedAfterCapture;
 
-        // Install identity before resolving the pending initial selection.
-        _identity.Install(ItemKey, KeyComparer);
         // A hierarchy keeps its rows in its tree instead (Table/Hierarchy.cs).
         if (_hierarchy is null)
-            _slots = new Body.Slots(_identity, _view.Rows);
+            _slots = new Body.Slots(Identity, _view.Rows);
         else
-            _growth!.Roots = _source.Snapshot;
-        _selection.RehashIdentity();
+            _hierarchy.Requests.SetRoots(_source.Snapshot);
 
         EffectiveLayout.SetOrder(_baselineOrder);
         if (_hierarchy is not null)
@@ -387,6 +273,10 @@ public sealed partial class Table : Control
             _pendingSort = null;
             _hasPendingSort = false;
         }
+
+        // The first order is not a sort command, but the tree sorts only when it is asked.
+        if (_hierarchy is not null && SortsLocally)
+            SortTree();
         RebuildView();
     }
 
@@ -440,8 +330,6 @@ public sealed partial class Table : Control
                 );
             }
 
-            // Sortability is no longer two properties that had to agree: a column carries a sort
-            // key from the schema or it does not, so there is nothing left here to contradict.
             if (column.IsVisible || IsHierarchyColumn(column))
             {
                 anyVisible = true;
@@ -467,118 +355,8 @@ public sealed partial class Table : Control
 
     private static InvalidOperationException ConfigurationError(string message) => new(message);
 
-    /// <summary>How to name a column in a configuration error, now that its Id may be absent.</summary>
+    /// <summary>How a configuration error names a column, whose Id may be absent.</summary>
     private static string Describe(Column column) => column.Id ?? column.DisplayName;
-
-    // ------------------------------------------------------- layout persistence
-
-    private void ApplyLayoutCore(ColumnLayout state, bool rebuild = false)
-    {
-        Dictionary<string, EffectiveColumn> byId = new(StringComparer.Ordinal);
-        foreach (EffectiveColumn column in _baselineOrder)
-        {
-            if (column.Id is string id)
-            {
-                byId[id] = column;
-            }
-        }
-
-        // Order: known IDs first, duplicates dropped after their first valid occurrence, then every
-        // column the snapshot did not name — a new one, or one with no Id — in definition order.
-        List<EffectiveColumn> ordered = new();
-        HashSet<EffectiveColumn> placed = new();
-
-        if (state.Order is not null)
-        {
-            foreach (string id in state.Order)
-            {
-                if (
-                    id is null
-                    || !byId.TryGetValue(id, out EffectiveColumn? column)
-                    || !placed.Add(column)
-                )
-                {
-                    continue;
-                }
-
-                ordered.Add(column);
-            }
-        }
-
-        foreach (EffectiveColumn column in _baselineOrder)
-        {
-            if (placed.Add(column))
-            {
-                ordered.Add(column);
-            }
-        }
-
-        // An omitted visibility override restores the declared visibility, without changing live widths.
-        Dictionary<EffectiveColumn, bool?> visibility = ordered.ToDictionary(
-            column => column,
-            _ => (bool?)null
-        );
-
-        if (state.VisibilityOverrides is not null)
-        {
-            foreach (KeyValuePair<string, bool> entry in state.VisibilityOverrides)
-            {
-                if (entry.Key is null || !byId.TryGetValue(entry.Key, out EffectiveColumn? column))
-                {
-                    continue;
-                }
-
-                // A required column saved as hidden is restored.
-                if (!entry.Value && !column.CanHide)
-                {
-                    continue;
-                }
-
-                visibility[column] = entry.Value;
-            }
-        }
-
-        bool IsVisible(EffectiveColumn column) =>
-            column.IsHierarchy || (visibility[column] ?? column.IsBaselineVisible);
-        if (ordered.Count > 0 && !ordered.Any(IsVisible))
-        {
-            EffectiveColumn fallback =
-                ordered.FirstOrDefault(column => column.IsBaselineVisible) ?? ordered[0];
-            visibility[fallback] = true;
-        }
-
-        EffectiveColumn? sortColumn = null;
-        SortDirection direction = SortDirection.Ascending;
-        // A hidden sort would have no header through which the user could see or undo it.
-        if (
-            state.SortColumnId is string sortId
-            && byId.TryGetValue(sortId, out EffectiveColumn? saved)
-            && saved.Column.CanSort
-            && IsVisible(saved)
-            && Enum.IsDefined(state.SortDirection)
-        )
-        {
-            sortColumn = saved;
-            direction = state.SortDirection;
-        }
-
-        bool moved =
-            !ReferenceEquals(sortColumn, _sortColumn)
-            || (sortColumn is not null && direction != _sortDirection);
-        var keys = rebuild && moved ? CaptureSort(sortColumn) : null;
-        foreach (EffectiveColumn column in ordered)
-        {
-            column.VisibilityOverride = visibility[column];
-        }
-        _sortColumn = sortColumn;
-        _sortDirection = direction;
-        IsAutomaticFillEnabled = state.IsAutomaticFillEnabled;
-
-        // SetOrder republishes the layout, which re-applies each header cell's sort indicator.
-        EffectiveLayout.SetOrder(ordered);
-        if (rebuild && moved)
-            RebuildView(sortChanged: true, readKeys: keys);
-    }
 
     // ---------------------------------------------------------------- source
 
@@ -613,14 +391,17 @@ public sealed partial class Table : Control
         _source.Set(source);
     }
 
-    private void OnSnapshotChanged(object? sender, IReadOnlyList<object> snapshot) =>
-        RebuildView(snapshot);
+    private void OnSnapshotChanged(object? sender, EventArgs e)
+    {
+        _hierarchy?.Requests.SetRoots(_source.Snapshot);
+        RebuildView();
+    }
 
     /// <summary>Where the person's change stands after <see cref="Withdraw"/>.</summary>
     private PersonChange _personChange;
 
     /// <summary>The source snapshot the view shows, which <see cref="Withdraw"/> goes back to.</summary>
-    private IReadOnlyList<object> _shownSource = Array.Empty<object>();
+    private object[] _shownSource = [];
 
     /// <summary>
     /// Drop the source the table has accepted and not yet shown, because the person changed what
@@ -642,11 +423,10 @@ public sealed partial class Table : Control
     {
         _personChange = PersonChange.Expected;
         _source.Withdraw(_shownSource);
-        // A fill still waiting is for rows the person has left.
-        _fillDelay?.Stop();
+        _fill.Withdraw();
         if (_hierarchy is not null)
         {
-            WithdrawRoots();
+            _hierarchy.Requests.WithdrawRoots();
         }
         else if (_preparingView)
         {

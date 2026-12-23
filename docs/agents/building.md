@@ -27,7 +27,36 @@ Build and run tests only when the owner asks
 source review and name what only a build or a test run could settle. Run one build at a time: check first that no other build of this
 repository is running, because two builds write the same `artifacts\` folder.
 
-From the repository root, in PowerShell 7, build the project a check needs:
+### On GitHub
+
+Build and test with [check.ps1](../../check.ps1). GitHub compiles the library,
+the tests and the sample and runs the tests in about 3 minutes, and the laptop
+stays free.
+
+```powershell
+.\check.ps1 -Add src\NewClass.cs
+```
+
+It sends the working tree, other sessions' edits included, to the branch
+`work`, waits for the [CI workflow](../../.github/workflows/ci.yml) and prints
+the log of each failed step. `main`, the index and the files stay as they are.
+
+- The repository is public, so everything it sends is public too. Read what
+  you send for private data first.
+- It lists each untracked file and leaves it here. Name every new source file
+  with `-Add`, or the code that uses it does not compile there. `-DryRun` shows
+  the list and sends nothing.
+- Once the run is green, delete the branch: `git push origin --delete work`.
+- Report the run's link and result.
+
+GitHub cannot answer what needs the owner's eyes, a speed measurement or an
+[interactive test](testing.md#interactive-tests). Those need a local build.
+
+### On the laptop
+
+Build here only for such a check, for a host that runs this code, or when
+GitHub cannot run the workflow. From the repository root, in PowerShell 7,
+build the project the check needs:
 
 ```powershell
 dotnet build tests\TableViewTests.csproj -c Debug -p:Platform=x64
@@ -39,7 +68,7 @@ only when a check needs all three. Output goes to `artifacts\` (a junction to
 `V:\artifacts\TableView`), never inside a project folder.
 
 A host that includes this repository builds it through its own build script.
-TinyTorrent links this repository at `lib\TableView` and builds it with
+TinyTorrent pins this repository at `lib\TableView` and builds it with
 `Build.ps1 -Project lib\TableView\tests\TableViewTests.csproj`; that script
 waits for other builds, reuses current output and lowers the build's priority.
 
@@ -50,9 +79,10 @@ output tree.
 
 ## Run the tests
 
-`dotnet test` on the project applies [tests/.runsettings](../../tests/.runsettings),
-which excludes the input-injecting `Interactive` tests. Run on the built DLL,
-the settings file is not applied, so always add the filter:
+This is for a local build; on GitHub the workflow runs them. `dotnet test` on
+the project applies [tests/.runsettings](../../tests/.runsettings), which
+excludes the input-injecting `Interactive` tests. Run on the built DLL, the
+settings file is not applied, so always add the filter:
 
 ```powershell
 dotnet test artifacts\bin\TableViewTests\debug_win-x64\TableViewTests.dll --filter "TestCategory!=Interactive&FullyQualifiedName~SelectionTests"

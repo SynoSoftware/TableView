@@ -237,7 +237,7 @@ public sealed partial class Surface : ListView
         void ISelectionItemProvider.Select()
         {
             var (table, current) = RequireSelection();
-            table.Selection = new Selection([current], current);
+            table.Selection = new Selection(new[] { current }, current);
         }
 
         void ISelectionItemProvider.AddToSelection()

@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Windows.Foundation;
 
 namespace Syno.TableView;
 
@@ -21,8 +20,8 @@ namespace Syno.TableView;
 /// </remarks>
 public sealed partial class Table
 {
-    /// <summary>Rows the view keeps showing although the source no longer has them.</summary>
-    private HashSet<object> _held;
+    /// <summary>The keys of the rows the view keeps showing although the source no longer has them.</summary>
+    private HashSet<object> _held = [];
 
     /// <summary>
     /// Rows named by <see cref="Release"/>, each with whether the source has it once the change the
@@ -50,7 +49,7 @@ public sealed partial class Table
     private bool IsPointed => _pointerOver || _menuRow is not null;
 
     /// <summary>A row shown although it left the source.</summary>
-    private bool IsHeld(object? item) => item is not null && _held.Contains(_identity.KeyOf(item));
+    private bool IsHeld(object? item) => item is not null && _held.Contains(Identity.KeyOf(item));
 
     /// <summary>
     /// A held row shows the held look only while the pointer holds the rows. A row that waits for
@@ -102,7 +101,8 @@ public sealed partial class Table
     /// <summary>The pointer is over the row surface, above <paramref name="row"/> or no row.</summary>
     private void PointAt(object? row)
     {
-        if (_preparingView && (!_pointerOver || !ReferenceEquals(_pointedRow, row)))
+        // Only a sort that reorders reads which row is pointed at: it keeps that row in place.
+        if (_preparingView && (!_pointerOver || (Reorders && !ReferenceEquals(_pointedRow, row))))
             Supersede();
         bool pointed = IsPointed;
         _pointerOver = true;
@@ -118,7 +118,7 @@ public sealed partial class Table
     {
         if (!wasPointed && _held.Count > 0)
         {
-            RowVisualsChanged?.Invoke(this, EventArgs.Empty);
+            RefreshRowVisuals();
         }
     }
 
@@ -144,14 +144,10 @@ public sealed partial class Table
     /// </summary>
     private void OnRowsPointerExited(object sender, PointerRoutedEventArgs e)
     {
-        if (_surface is null)
-        {
-            return;
-        }
-
-        Point position = e.GetCurrentPoint(_surface).Position;
-        Rect bounds = new(0, 0, _surface.ActualWidth, _surface.ActualHeight);
-        if (!e.Pointer.IsInRange || !bounds.Contains(position))
+        if (
+            _surface is not null
+            && !(e.Pointer.IsInRange && Covers(_surface, e.GetCurrentPoint(_surface).Position))
+        )
         {
             StopPointing();
         }
@@ -232,12 +228,11 @@ public sealed partial class Table
         // Under a sort that reorders, the pointed row kept its index, so it takes its sorted place
         // now, or at the settle inside the interval, rather than at the next update, which a quiet
         // source may never send.
-        if (_held.Count == 0 && View.Count == _source.Snapshot.Count && !Reorders)
+        if (_held.Count == 0 && View.Count == _source.Snapshot.Length && !Reorders)
         {
             return;
         }
 
         RebuildView();
     }
-
 }

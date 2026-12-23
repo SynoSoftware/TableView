@@ -23,7 +23,7 @@ public sealed partial class Cell : Control
         protected override bool IsContentElementCore() => false;
 
         protected override object GetPatternCore(PatternInterface pattern) =>
-            pattern == PatternInterface.Invoke && cell.Column?.CanSort == true
+            pattern == PatternInterface.Invoke && cell.Column.CanSort
                 ? this
                 : base.GetPatternCore(pattern);
 
@@ -38,32 +38,33 @@ public sealed partial class Cell : Control
     private const string ContentPartName = "PART_Header";
     private const string SortGlyphPartName = "PART_SortGlyph";
 
-    /// <summary>
-    /// The sort indicators, from the library's own icon set rather than the platform's. They sit
-    /// two inches from the menu these headers open, so drawing them from a second family was the
-    /// most visible place the control disagreed with itself about what an icon looks like.
-    /// </summary>
     private const string AscendingGlyph = Segoe.ChevronUp;
     private const string DescendingGlyph = Segoe.ChevronDown;
 
+    private readonly Table _table;
     private ContentPresenter? _presenter;
     private FontIcon? _sortGlyph;
-    private SortDirection? _sort;
-    private Strings _strings = Strings.English;
     private FrameworkElement? _label;
 
-    public Cell() => DefaultStyleKey = typeof(Cell);
-
-    internal Column? Column { get; private set; }
-
-    internal void ActivateSort()
+    internal Cell(Table table, Column column)
     {
-        if (Column?.CanSort != true || Body.Row.FindOwner(this) is not Table table)
-            return;
-        table.ActivateSort(Column);
+        _table = table;
+        Column = column;
+        DefaultStyleKey = typeof(Cell);
+    }
+
+    internal Column Column { get; }
+
+    /// <returns>False when the column cannot be sorted.</returns>
+    internal bool ActivateSort()
+    {
+        if (!Column.CanSort)
+            return false;
+        _table.ActivateSort(Column);
         FrameworkElementAutomationPeer
             .FromElement(this)
             ?.RaiseAutomationEvent(AutomationEvents.InvokePatternOnInvoked);
+        return true;
     }
 
     /// <summary>
@@ -78,35 +79,10 @@ public sealed partial class Cell : Control
             useTransitions: false
         );
 
-    internal void SetColumn(Column column)
+    /// <summary>Show the column's current name, language and sort.</summary>
+    internal void Refresh()
     {
-        if (ReferenceEquals(Column, column))
-        {
-            return;
-        }
-
-        Column = column;
-        AutomationProperties.SetName(this, column.DisplayName);
-        ApplyContent();
-    }
-
-    /// <summary>
-    /// Section 9: the active header shows its direction with a native theme-aware glyph and states
-    /// it through UI Automation. Null is "this column is not the sorted one".
-    /// </summary>
-    internal void SetSort(SortDirection? direction)
-    {
-        _sort = direction;
-        ApplySort();
-    }
-
-    internal void RefreshText(Strings strings)
-    {
-        _strings = strings;
-        if (Column is Column column)
-        {
-            AutomationProperties.SetName(this, column.DisplayName);
-        }
+        AutomationProperties.SetName(this, Column.DisplayName);
         ApplyContent();
         ApplySort();
     }
@@ -121,14 +97,19 @@ public sealed partial class Cell : Control
         ApplySort();
     }
 
+    /// <summary>
+    /// Section 9: the sorted column's header shows its direction with a glyph and states it
+    /// through UI Automation.
+    /// </summary>
     private void ApplySort()
     {
+        SortDirection? sort = _table.SortDirectionOf(Column);
         AutomationProperties.SetItemStatus(
             this,
-            _sort switch
+            sort switch
             {
-                SortDirection.Ascending => _strings.SortedAscending,
-                SortDirection.Descending => _strings.SortedDescending,
+                SortDirection.Ascending => _table.Strings.SortedAscending,
+                SortDirection.Descending => _table.Strings.SortedDescending,
                 _ => string.Empty,
             }
         );
@@ -139,13 +120,13 @@ public sealed partial class Cell : Control
         }
 
         _sortGlyph.FontFamily = Segoe.Font;
-        _sortGlyph.Glyph = _sort == SortDirection.Descending ? DescendingGlyph : AscendingGlyph;
-        _sortGlyph.Visibility = _sort is null ? Visibility.Collapsed : Visibility.Visible;
+        _sortGlyph.Glyph = sort == SortDirection.Descending ? DescendingGlyph : AscendingGlyph;
+        _sortGlyph.Visibility = sort is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void ApplyContent()
     {
-        if (_presenter is null || Column is null)
+        if (_presenter is null)
         {
             return;
         }

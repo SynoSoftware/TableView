@@ -6,62 +6,6 @@ namespace Syno.TableView.Body;
 
 internal sealed partial class Tree
 {
-    /// <summary>
-    /// What the UI thread asks the next preparation to change, gathered between preparations. It is
-    /// handed to the worker whole and not touched again.
-    /// </summary>
-    internal sealed class Request(ItemIdentity identity)
-    {
-        /// <summary>
-        /// A new root snapshot. Every captured group is read again with it, because a host that
-        /// publishes new roots may have changed children without a notice (hierarchy.md).
-        /// </summary>
-        internal IReadOnlyList<object>? Roots { get; set; }
-
-        /// <summary>Rows whose expansion and children are read again.</summary>
-        internal HashSet<object> Named { get; } = new(identity);
-
-        /// <summary>Every shown row's expansion is read again.</summary>
-        internal bool All { get; set; }
-
-        /// <summary>Rows whose sort keys are read again.</summary>
-        internal HashSet<object> Keys { get; } = new(identity);
-
-        /// <summary>Every row's sort key is read again, each group's when it is next shown.</summary>
-        internal bool AllKeys { get; set; }
-
-        /// <summary>Children the UI thread copied from notifying collections, by parent row.</summary>
-        internal Dictionary<object, (IEnumerable Source, object[] Rows)> Copies { get; } = new(identity);
-
-        /// <summary>The table follows a notifying collection, so rows that leave are reported (<see cref="Grown.Dropped"/>).</summary>
-        internal bool Observes { get; set; }
-
-        /// <summary>The sort changed to <see cref="Sort"/>.</summary>
-        internal bool Sorts { get; set; }
-
-        internal Sorting? Sort { get; set; }
-
-        internal bool IsEmpty =>
-            Roots is null && Named.Count == 0 && !All && Keys.Count == 0 && !AllKeys && Copies.Count == 0 && !Sorts;
-
-        /// <summary>Add a later request's changes to this one, which comes first.</summary>
-        internal void Merge(Request later)
-        {
-            Roots = later.Roots ?? Roots;
-            Named.UnionWith(later.Named);
-            All |= later.All;
-            Keys.UnionWith(later.Keys);
-            AllKeys |= later.AllKeys;
-            foreach ((object parent, var copy) in later.Copies)
-                Copies[parent] = copy;
-            if (later.Sorts)
-            {
-                Sorts = true;
-                Sort = later.Sort;
-            }
-        }
-    }
-
     /// <summary>The next state, what changed in the visible rows, and what the UI thread does next.</summary>
     /// <param name="Uncopied">Rows whose children are a notifying collection the UI thread copies and observes.</param>
     /// <param name="Dropped">Rows that left the hierarchy, whose children the UI thread stops observing.</param>
@@ -69,7 +13,7 @@ internal sealed partial class Tree
     {
         /// <summary>This growth followed by <paramref name="next"/>, which grew from this one's tree.</summary>
         internal Grown Then(Grown next) =>
-            new(next.Tree, Shown.Then(next.Shown), next.Uncopied, [.. Dropped, .. next.Dropped]);
+            new(next.Tree, Shown.Then(next.Shown), next.Uncopied, Dropped.Concat(next.Dropped).ToArray());
     }
 
     /// <summary>What a growth changed in the visible rows, which the view tells the list.</summary>
@@ -81,9 +25,12 @@ internal sealed partial class Tree
     /// <param name="IsDifferentList">New roots share no row with the rows shown before (contract section 5.3).</param>
     internal sealed record Shown(IReadOnlyList<Splice> Splices, bool Reordered, bool Expandable, bool IsDifferentList)
     {
+        /// <summary>Some shown row joined, left, moved or took a new instance.</summary>
+        internal bool Moves => Splices.Any(splice => splice.Removed > 0 || splice.Inserted > 0);
+
         /// <summary>These changes followed by <paramref name="next"/>'s, made to the rows these left.</summary>
         internal Shown Then(Shown next) =>
-            new([.. Splices, .. next.Splices], Reordered || next.Reordered, next.Expandable, IsDifferentList);
+            new(Splices.Concat(next.Splices).ToArray(), Reordered || next.Reordered, next.Expandable, IsDifferentList);
     }
 
     /// <summary>
@@ -131,8 +78,8 @@ internal sealed partial class Tree
             for (int i = 0; known is null && !expandable && i < _roots.Rows.Length; i++)
             {
                 object root = _roots.Rows[i];
-                expandable = (_places.TryGet(root, out Places.Place place) && place.Children is not null)
-                    || hierarchy.HasUnrealizedChildren(root);
+                expandable = hierarchy.IsExpandable(
+                    root, _places.TryGet(root, out Places.Place place) && place.Children is not null);
             }
 
             Tree tree = new(_roots, _view, _places.Build(), _sort, _generation);
@@ -157,7 +104,7 @@ internal sealed partial class Tree
             {
                 Group shown = _roots;
                 int found = _found;
-                Recapture(null, null, [.. roots]);
+                Recapture(null, null, roots);
                 _different = !ReferenceEquals(shown, _roots) && shown.Count > 0 && _roots.Count > 0 && _found == found;
                 ReadAgain(_roots);
             }
@@ -345,7 +292,7 @@ internal sealed partial class Tree
                 return;
             }
 
-            object[] rows = Read(source);
+            object[] rows = Source.Read(source);
             if (old is null && rows.Length == 0)
                 return;
             Group? group = Register(row, source, rows, old);
@@ -374,7 +321,7 @@ internal sealed partial class Tree
                 return;
             }
 
-            Recapture(row, source, Read(source));
+            Recapture(row, source, Source.Read(source));
         }
 
         /// <summary>
@@ -433,27 +380,24 @@ internal sealed partial class Tree
             }
 
             _places.TryGet(parent, out Places.Place place);
-            int[]? path = PathOf(parent);
-            int index = path is null ? -1 : IndexOf(_view, path);
-            Branch? open = index < 0 ? null : BranchAt(_view, path!);
             _places.Put(place with { Children = group });
-            if (index < 0)
+            if (Locate(parent) is not var (path, index, open))
                 return;
             if (open is not null)
             {
                 if (group is null)
                 {
-                    Close(path!, index, open);
+                    Close(path, index, open);
                     return;
                 }
 
                 Branch branch = OpenBranch(group);
-                _view = Edit(_view, path!, _ => branch);
+                _view = Edit(_view, path, _ => branch);
                 AddSplice(index + 1, open, branch);
             }
             else if (group is not null && hierarchy.IsExpanded(parent))
             {
-                Open(path!, index, group);
+                Open(path, index, group);
             }
         }
 
@@ -462,16 +406,13 @@ internal sealed partial class Tree
         {
             if (!_places.TryGet(row, out Places.Place place) || place.Children is not { } group)
                 return;
-            int[]? path = PathOf(row);
-            int index = path is null ? -1 : IndexOf(_view, path);
-            if (index < 0)
+            if (Locate(row) is not var (path, index, open))
                 return;
-            Branch? open = BranchAt(_view, path!);
             bool expanded = hierarchy.IsExpanded(place.Row);
             if (expanded && open is null)
-                Open(path!, index, group);
+                Open(path, index, group);
             else if (!expanded && open is not null)
-                Close(path!, index, open);
+                Close(path, index, open);
         }
 
         /// <summary>
@@ -694,12 +635,18 @@ internal sealed partial class Tree
                 if (ReferenceEquals(ordered, group))
                     continue;
                 SetGroup(parent, ordered);
-                int[]? path = parent is null ? [] : PathOf(parent);
-                if (path is null)
-                    continue;
                 // The roots' rows start the view; a row's children start after it, if it is shown.
-                int start = parent is null ? 0 : IndexOf(_view, path) + 1;
-                if ((parent is not null && start == 0) || BranchAt(_view, path) is not { } open)
+                int[] path = [];
+                int start = 0;
+                Branch? open = _view;
+                if (parent is not null)
+                {
+                    if (Locate(parent) is not var (at, index, below))
+                        continue;
+                    (path, start, open) = (at, index + 1, below);
+                }
+
+                if (open is null)
                     continue;
                 Branch.Open[] opened = new Branch.Open[open.Opened.Length];
                 for (int j = 0; j < opened.Length; j++)
@@ -784,6 +731,18 @@ internal sealed partial class Tree
                 _places.Put(place with { Children = group });
         }
 
+        /// <summary>
+        /// Where a shown row stands: the display positions from a root down to it, its visible index,
+        /// and its open branch, or null for a closed one. Null when the row is not shown.
+        /// </summary>
+        private (int[] Path, int Index, Branch? Open)? Locate(object row)
+        {
+            if (PathOf(row) is not { } path)
+                return null;
+            int index = IndexOf(_view, path);
+            return index < 0 ? null : (path, index, BranchAt(_view, path));
+        }
+
         /// <summary>The display positions from a root down to <paramref name="row"/>, or null.</summary>
         private int[]? PathOf(object row)
         {
@@ -848,24 +807,5 @@ internal sealed partial class Tree
         int j = branch.Search(path[0]);
         Branch child = Edit(branch.Opened[j].Branch, path[1..], edit);
         return branch.Replaced(j, child);
-    }
-
-    /// <summary>A collection's rows, copied once, without an enumerator for a collection that can copy itself.</summary>
-    internal static object[] Read(IEnumerable source)
-    {
-        if (source is ICollection collection)
-        {
-            // Most rows have no children, and an empty array costs nothing.
-            if (collection.Count == 0)
-                return [];
-            object[] rows = new object[collection.Count];
-            collection.CopyTo(rows, 0);
-            return rows;
-        }
-
-        List<object> read = [];
-        foreach (object? row in source)
-            read.Add(row!);
-        return [.. read];
     }
 }

@@ -110,7 +110,7 @@ public class RealPointerTests
                 await mouse.MoveToWheelAsync(h, 1);
                 mouse.Scroll(-240);
                 await TableHarness.WaitUntilAsync(
-                    () => Proof.Field<int?>(h.Table, "_gap") == 3,
+                    () => Proof.Field<int?>(h.Drag()!, "_gap") == 3,
                     "the wheel destination to advance"
                 );
             }
@@ -153,7 +153,7 @@ public class RealPointerTests
                 height: 400
             );
             Mouse mouse = await Mouse.CreateAsync(h);
-            h.Table.Selection = new([h[1], h[2], h[3]], h[1]);
+            h.Table.Selection = new(new object[] { h[1], h[2], h[3] }, h[1]);
             int requests = 0;
             h.Table.ReorderRequested += (_, _) => requests++;
             var scroller = (ScrollViewer)Proof.Call(h.Table, "InnerScrollViewer")!;
@@ -163,10 +163,10 @@ public class RealPointerTests
                 await mouse.PressRowAsync(h, 2);
                 await mouse.MoveByAsync(8, 0);
                 await mouse.MoveToWheelAsync(h, 3);
-                Assert.AreEqual(3, Proof.Field<int?>(h.Table, "_gap"));
+                Assert.AreEqual(3, Proof.Field<int?>(h.Drag()!, "_gap"));
                 mouse.PressKey(key);
                 await TableHarness.WaitUntilAsync(
-                    () => Proof.Field<object?>(h.Table, "_wheel") is null,
+                    () => h.Drag() is null,
                     "keyboard input to close the wheel"
                 );
             }

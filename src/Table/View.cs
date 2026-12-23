@@ -3,7 +3,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media;
 
 namespace Syno.TableView;
 
@@ -12,366 +11,11 @@ public sealed partial class Table
     /// <summary>Set while a snapshot is being applied to the private view.</summary>
     private bool _reconcilingView;
 
-    /// <summary>
-    /// The list has not laid out this turn's view change in a frame yet. A reveal waits for the
-    /// frame after that layout; see <see cref="ScrollIntoView(object)"/>.
-    /// </summary>
-    /// <remarks>
-    /// The list counts the rows inserted and removed per layout tick, and in a tick with an insert
-    /// it plays the insert animation on every container it builds: invisible for 300 ms, then a
-    /// fade. A scroll in that tick to a row that has no container yet makes the panel recycle every
-    /// row and build them all again, and a scroll to a row off screen builds the rows it brings in,
-    /// so the rows built that way go blank for those 300 ms. The tick ends with the frame.
-    /// <c>CompositionTarget.Rendering</c> fires only inside a frame, after that frame's layout, so it
-    /// clears this. <c>LayoutUpdated</c> also fires from a synchronous <c>UpdateLayout</c> in the
-    /// same tick, which would clear it too early.
-    /// </remarks>
-    private bool _layoutPending;
-
-    /// <summary>
-    /// The <see cref="Stopwatch"/> timestamp of the frame that laid out the last view change, where
-    /// the rows it inserted start their <see cref="ArrivalDelay"/>.
-    /// </summary>
-    private long _laidOutAt;
-
-    /// <summary>
-    /// How long a row the list inserts stays invisible before it fades in. The platform does not
-    /// publish its insert transition's timing, so this is the measured value in the remarks on
-    /// <see cref="_layoutPending"/>.
-    /// </summary>
-    private static readonly TimeSpan ArrivalDelay = TimeSpan.FromMilliseconds(300);
-
     /// <summary>The rows' slots and what preparations keep by slot; created with the schema's identity.</summary>
     private Body.Slots? _slots;
 
     /// <summary>The private view, in current visual row order.</summary>
     internal IReadOnlyList<object> View => _view.Rows;
-
-    /// <summary>
-    /// <see cref="RealizedIndices"/> as last read, or null once a container's row, a view change or
-    /// the template may have changed them.
-    /// </summary>
-    private IReadOnlyList<int>? _realized;
-
-    /// <summary>
-    /// The view positions the list is holding a container for. Everywhere else it keeps nothing but
-    /// the count and reads the row when it realizes the position, so those are the only positions a
-    /// reorder has to be announced at.
-    /// </summary>
-    /// <remarks>
-    /// Read from the panel's children rather than from <c>FirstCacheIndex</c> to
-    /// <c>LastCacheIndex</c>. A pinned container — the focused row's, above all — lives outside that
-    /// range, and so does one the panel has not recycled yet: the comment in
-    /// <see cref="Body.Marquee"/> records a container still answering for row 0 after the range had
-    /// moved to 51..73. Changing a row quietly under a container that still answers for its index is
-    /// the one failure this must not have, so the test is deliberately generous: a container counts
-    /// if it names an index and the list hands that index back to it.
-    /// <para>
-    /// The answer is kept until it can have changed: the list raises
-    /// <c>ContainerContentChanging</c> for every container it fills or recycles, and the view's own
-    /// notices move indices. A walk of the panel costs two native calls per container, and every
-    /// preparation asked twice.
-    /// </para>
-    /// </remarks>
-    private IReadOnlyList<int> RealizedIndices()
-    {
-        if (_realized is not null)
-        {
-            return _realized;
-        }
-
-        if (_surface?.ItemsPanelRoot is not Panel panel)
-        {
-            return Array.Empty<int>();
-        }
-
-        List<int> indices = new(panel.Children.Count);
-        foreach (UIElement child in panel.Children)
-        {
-            int index = _surface.IndexFromContainer(child);
-            if (index >= 0 && ReferenceEquals(_surface.ContainerFromIndex(index), child))
-            {
-                indices.Add(index);
-            }
-        }
-
-        indices.Sort();
-        _realized = indices;
-        return indices;
-    }
-
-    /// <summary>
-    /// How many leading positions the list's cache reaches: the visible rows and the cache around
-    /// them, without a pinned container far from them.
-    /// </summary>
-    /// <remarks>
-    /// Never more than the positions the list knows. The panel reports its last layout, and an
-    /// update that removed rows inside the cache can be followed by the next preparation before
-    /// the panel lays out again; a reach past the list's count would announce a change at a
-    /// position the list has not been told of, which the view refuses with an exception.
-    /// </remarks>
-    private int Reach() =>
-        _surface?.ItemsPanelRoot is ItemsStackPanel rows && rows.LastCacheIndex >= 0
-            ? Math.Min(rows.LastCacheIndex + 1, _view.Count)
-            : 0;
-
-    /// <summary>Set while a refresh of <see cref="RealizedItems"/> waits on the queue.</summary>
-    private bool _realizing;
-
-    private readonly List<object> _realizedRead = [];
-
-    /// <summary>
-    /// The items whose rows the table realizes, in view order: the visible rows, about a quarter
-    /// viewport above and below them, and the row that holds keyboard focus. A host that loads
-    /// data only for rows on screen reads these. Empty while the table is out of the tree.
-    /// </summary>
-    public IReadOnlyList<object> RealizedItems { get; private set; } = Array.Empty<object>();
-
-    /// <summary>
-    /// Raised with the new <see cref="RealizedItems"/> after a scroll, a size change, a view
-    /// change or a focus move changed them, once for all the rows one layout pass realized.
-    /// </summary>
-    public event EventHandler<IReadOnlyList<object>>? RealizedItemsChanged;
-
-    /// <summary>
-    /// Show in each realized container the row the view now holds at its position, where the
-    /// reconcile put a new instance of the same row, or a different list's row, without a
-    /// notification. The container keeps its place, and its row element rebinds through its
-    /// <c>DataContext</c>.
-    /// </summary>
-    /// <remarks>
-    /// The list still records the old instance for that container, and its
-    /// <c>ItemFromContainer</c> and <c>ContainerFromItem</c> answer from that record, so the
-    /// table finds rows and containers by view position instead: see <see cref="RowItem"/> and
-    /// <see cref="RowContainer"/>. A container on a vacant position shows no row.
-    /// </remarks>
-    /// <param name="first">The first position rebound now.</param>
-    /// <param name="end">
-    /// The position after the last one rebound now. Positions outside <paramref name="first"/> to
-    /// here are left for <see cref="QueueRebind"/>.
-    /// </param>
-    private void RebindRows(int first = 0, int end = int.MaxValue)
-    {
-        bool left = false;
-        foreach (int index in RealizedIndices())
-        {
-            if (index < first || index >= end)
-            {
-                left = true;
-                continue;
-            }
-
-            if (_surface?.ContainerFromIndex(index) is ContentControl container)
-            {
-                object? row = index < View.Count ? View[index] : null;
-                if (!ReferenceEquals(Body.Placement.RowOf(container.Content), row))
-                {
-                    container.Content = row;
-                }
-            }
-        }
-
-        if (left)
-        {
-            QueueRebind();
-        }
-    }
-
-    /// <summary>Set while held containers off screen wait for <see cref="RebindRows"/>.</summary>
-    private bool _rebinding;
-
-    /// <summary>
-    /// Show a flip's rows in the held containers off screen at low priority, after the rows on
-    /// screen, or at once when the rows start to scroll (<see cref="OnRowsScrolling"/>).
-    /// </summary>
-    /// <remarks>
-    /// The list holds half a viewport of rows past each edge of the screen, so about a third of
-    /// the containers it holds after a switch or a sort are off screen. Showing a row costs every
-    /// cell its content and a measure: in the 10 November trace cell layout and fill took about
-    /// 490 ms of a 3,159 ms click phase. Rows nobody sees wait, and a click that switches again
-    /// first drops them.
-    /// </remarks>
-    private void QueueRebind()
-    {
-        if (_rebinding)
-        {
-            return;
-        }
-
-        WatchScrolling();
-        _rebinding = DispatcherQueue.TryEnqueue(
-            Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-            FlushRebind
-        );
-    }
-
-    private void FlushRebind()
-    {
-        if (!_rebinding)
-        {
-            return;
-        }
-
-        _rebinding = false;
-        RebindRows();
-    }
-
-    /// <summary>The current instance of the row <paramref name="container"/> shows; see <see cref="RebindRows"/>.</summary>
-    private object? RowItem(DependencyObject container)
-    {
-        int index = _surface?.IndexFromContainer(container) ?? -1;
-        return index >= 0 && index < View.Count ? View[index] : null;
-    }
-
-    /// <summary>The realized container of <paramref name="item"/>'s row, found by identity; see <see cref="RebindRows"/>.</summary>
-    private DependencyObject? RowContainer(object item)
-    {
-        int index = item is Body.Placement ? _view.IndexOf(item) : IndexInView(item);
-        return index < 0 ? null : _surface?.ContainerFromIndex(index);
-    }
-
-    /// <summary>
-    /// The row the container the list generated for <paramref name="generated"/> shows, or, where
-    /// the list holds no container for it, that row's current instance; see <see cref="RebindRows"/>.
-    /// </summary>
-    internal object? ShownRow(object generated) =>
-        _surface?.ContainerFromItem(generated) is { } container
-            ? RowItem(container)
-            : ResolveItem(generated is Body.Placement placement ? placement.Row : generated);
-
-    /// <summary>
-    /// The instance the list generated <paramref name="item"/>'s realized container for, which an
-    /// automation peer must name for the list to find that container; see <see cref="RebindRows"/>.
-    /// </summary>
-    internal object ContainerItem(object item) =>
-        RowContainer(item) is { } container && _surface!.ItemFromContainer(container) is { } generated
-            ? generated
-            : item;
-
-    private void OnRowsRealizing(ListViewBase sender, ContainerContentChangingEventArgs args)
-    {
-        _realized = null;
-        QueueRealized();
-        if (args.InRecycleQueue)
-        {
-            _view.Recycled(args.Item);
-            return;
-        }
-
-        // One delegate for every container, so each registration reuses one native wrapper.
-        args.RegisterUpdateCallback(_showCurrent ??= ShowCurrent);
-    }
-
-    private Windows.Foundation.TypedEventHandler<ListViewBase, ContainerContentChangingEventArgs>? _showCurrent;
-
-    /// <summary>
-    /// Put the view's row into a container the list filled with the row it recorded. The list
-    /// fills a container from the instance it recorded when it prepared it: after the preparation
-    /// event, or, for a placeholder shown while scrolling, in a later pass. A publish in between
-    /// gave the position a new instance or a different list's row (<see cref="RebindRows"/>), which
-    /// the fill then replaces. So is an empty fill, should the list have recorded the placeholder
-    /// an arriving row was announced as (<see cref="Body.View.CatchUp(long)"/>).
-    /// </summary>
-    /// <remarks>
-    /// The list calls this after it has filled and measured the container, and measures it again
-    /// afterwards, so the row element takes the new instance as its data context in the same
-    /// pass. Setting the content from the row element's own <c>DataContextChanged</c> does not
-    /// work: the list raises that while it applies the data context, and drops a change made
-    /// there.
-    /// </remarks>
-    private void ShowCurrent(ListViewBase sender, ContainerContentChangingEventArgs args)
-    {
-        if (args.ItemContainer is ContentControl container
-            && RowItem(container) is { } current && !ReferenceEquals(current, Body.Placement.RowOf(container.Content)))
-        {
-            container.Content = current;
-        }
-    }
-
-    private void OnRowsResized(object sender, SizeChangedEventArgs args) => QueueRealized();
-
-    private void OnRowsFocus(object sender, RoutedEventArgs args) => QueueRealized();
-
-    private void QueueRealized()
-    {
-        if (_realizing)
-        {
-            return;
-        }
-
-        _realizing = true;
-        // Low priority runs after the layout pass that moves the panel's cache range.
-        DispatcherQueue.TryEnqueue(
-            Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-            () =>
-            {
-                _realizing = false;
-                int? pinned = PinnedIndex();
-                if (!_detached && _surface?.ItemsPanelRoot is ItemsStackPanel rows)
-                {
-                    _view.LetGo(rows.FirstCacheIndex, rows.LastCacheIndex, pinned);
-                }
-
-                List<object> items = ReadRealized(pinned);
-                if (items.SequenceEqual(RealizedItems, ReferenceEqualityComparer.Instance))
-                {
-                    return;
-                }
-
-                RealizedItems = items.ToArray();
-                RealizedItemsChanged?.Invoke(this, RealizedItems);
-            }
-        );
-    }
-
-    /// <summary>
-    /// Read from the panel's cache range, not its children as <see cref="RealizedIndices"/> is:
-    /// a container left from before a scroll keeps its old row without showing it. The list pins
-    /// the focused row's container outside that range, so that row is added.
-    /// </summary>
-    /// <returns>
-    /// A list this method reuses on its next call, because most reads find the rows unchanged.
-    /// </returns>
-    /// <param name="pinned">The position of the row that holds keyboard focus (<see cref="PinnedIndex"/>).</param>
-    private List<object> ReadRealized(int? pinned)
-    {
-        List<object> items = _realizedRead;
-        items.Clear();
-        if (_detached || _surface?.ItemsPanelRoot is not ItemsStackPanel rows)
-        {
-            return items;
-        }
-
-        int first = rows.FirstCacheIndex;
-        int last = Math.Min(rows.LastCacheIndex, View.Count - 1);
-        for (int index = Math.Max(first, 0); index <= last; index++)
-        {
-            items.Add(View[index]);
-        }
-
-        if (pinned is int focused && focused < View.Count && (focused < first || focused > last))
-        {
-            items.Insert(focused < first ? 0 : items.Count, View[focused]);
-        }
-
-        return items;
-    }
-
-    /// <summary>The position of the row that holds keyboard focus, whose container the list pins.</summary>
-    private int? PinnedIndex()
-    {
-        if (
-            _surface is null
-            || RowSurfaceFocusState() == FocusState.Unfocused
-            || FocusManager.GetFocusedElement(XamlRoot) is not ListViewItem focused
-        )
-        {
-            return null;
-        }
-
-        int index = _surface.IndexFromContainer(focused);
-        return index >= 0 ? index : null;
-    }
 
     private int IndexInView(object? item)
     {
@@ -392,7 +36,7 @@ public sealed partial class Table
 
         for (int i = 0; i < View.Count; i++)
         {
-            if (_selection.IsSame(View[i], item))
+            if (Identity.Equals(View[i], item))
             {
                 return i;
             }
@@ -414,6 +58,13 @@ public sealed partial class Table
     /// </summary>
     public void RefreshView()
     {
+        if (_hierarchy is not null)
+        {
+            _hierarchy.Requests.NameEvery(keys: SortsLocally);
+            RebuildView();
+            return;
+        }
+
         _allChanged = true;
         _changed.Clear();
         _refreshed = true;
@@ -435,7 +86,7 @@ public sealed partial class Table
         ArgumentNullException.ThrowIfNull(changed);
         if (_hierarchy is not null)
         {
-            NameRows(changed);
+            _hierarchy.Requests.Name(changed, keys: SortsLocally);
             RebuildView();
             return;
         }
@@ -447,7 +98,7 @@ public sealed partial class Table
 
             // A table that cannot prepare, such as one out of the tree, would otherwise collect
             // names without limit, and more names than rows cost more than reading every row.
-            if (_changed.Count > _source.Snapshot.Count)
+            if (_changed.Count > _source.Snapshot.Length)
             {
                 RefreshView();
                 return;
@@ -460,6 +111,9 @@ public sealed partial class Table
     // ------------------------------------------------------------------ view reconciliation
 
     private bool _preparingView;
+
+    internal bool IsPreparing => _preparingView;
+
     private bool _sortChangedPending;
     private long _viewVersion;
     private TaskCompletionSource? _viewReady;
@@ -490,33 +144,29 @@ public sealed partial class Table
     /// </summary>
     public Task ViewReady => _viewReady?.Task ?? Task.CompletedTask;
 
-    private void RebuildView(
-        IReadOnlyList<object>? snapshot = null, bool sortChanged = false, Body.SortKeys? readKeys = null)
+    /// <param name="sortChanged">The table's sort changed.</param>
+    /// <param name="readKeys">The new sort column's keys, when the request read them.</param>
+    private void RebuildView(bool sortChanged = false, Body.SortKeys? readKeys = null)
     {
         if (_hierarchy is not null)
         {
-            RebuildTree(snapshot, sortChanged);
+            RebuildTree(sortChanged);
             return;
         }
 
-        if (snapshot is not null)
-        {
-            _source.Accept(snapshot);
-        }
         if (!_schemaCaptured)
             return;
         Supersede();
         _sortChangedPending |= sortChanged;
         if (sortChanged)
             _readKeys = readKeys is null ? null : (_sortColumn!.Column, readKeys);
-        var input = _preparingView || _detached ? null : CaptureProjection();
         if (_viewReady?.Task.IsCompleted != false)
             _viewReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (input is not null)
-            PrepareView(input);
+        if (!_preparingView && !_detached)
+            PrepareView();
     }
 
-    private async void PrepareView(Body.Projection.Input input)
+    private async void PrepareView()
     {
         _preparingView = true;
         try
@@ -524,63 +174,36 @@ public sealed partial class Table
             // Every request made in this turn reaches the view in one preparation. A host that
             // sets a new list and names the rows whose values changed makes two calls, and
             // starting on the first would prepare the update twice.
-            var version = _viewVersion;
             await Task.Yield();
-            bool realizedMoved = false;
             while (!_detached)
             {
-                if (realizedMoved || version != _viewVersion)
-                {
-                    version = _viewVersion;
-                    input = CaptureProjection();
-                }
-                var run = _allChanged || _changed.Count > 0 ? input with { Refresh = TakeRefresh() } : input;
+                long version = _viewVersion;
+                Body.Projection.Input input = CaptureProjection();
+                if (_allChanged || _changed.Count > 0)
+                    input = input with { Refresh = TakeRefresh() };
                 var slots = _slots!;
                 using var cancellation = new CancellationTokenSource();
                 _preparation = cancellation;
                 var token = cancellation.Token;
-                var preparation = Task.Run(() => new Body.Projection(run, slots).Prepare(token), token);
+                var preparation = Task.Run(() => new Body.Projection(input, slots).Prepare(token), token);
                 await ((Task)preparation).ConfigureAwait(
                     ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
                 _preparation = null;
-                // A cancelled preparation may have stopped before it marked the rows the host
-                // named, and the host names a row only once.
-                if (preparation.IsCanceled)
-                    RestoreRefresh(run.Refresh);
+                // A preparation that was cancelled or failed may have stopped before it marked the
+                // rows the host named, and the host names a row only once.
+                if (!preparation.IsCompletedSuccessfully)
+                    RestoreRefresh(input.Refresh);
                 // The preparation kept these keys in the slots, discarded or not; a cancelled one
                 // may have stopped before it did.
                 if (!preparation.IsCanceled && input.Ordering.Read is { } read && ReferenceEquals(_readKeys?.Keys, read))
                     _readKeys = null;
                 if (_detached)
                     break;
-                realizedMoved = !input.Screen.Realized.SequenceEqual(RealizedIndices());
-                if (realizedMoved || version != _viewVersion)
+                if (version != _viewVersion || !input.Screen.Realized.SequenceEqual(RealizedIndices()))
                     continue;
                 var prepared = await preparation;
                 _sortChangedPending = false;
                 ApplyProjection(prepared, input);
-
-                // Section 10: the first rows after a fill that found none replace what the screen
-                // shows, so a fill then moves nothing the person did not already change. While
-                // this preparation runs the fill waits, and the finally block below queues it for
-                // the layout that shows these rows. A list the person chose (Withdraw) replaces the
-                // screen too, but fills only once the person stays on it: section 10 gives the
-                // cost of a fill at every list. A sort command fills later, and only for a value
-                // it cut off.
-                if (_filledEmpty && View.Count > 0 && !input.Holding.Caused)
-                {
-                    _filledEmpty = false;
-                    FillViewport();
-                }
-                else if (input.Holding.Caused)
-                {
-                    DelayFill();
-                }
-                else if (input.Ordering.Changed)
-                {
-                    DelayFillAfterSort();
-                }
-
                 if (version != _viewVersion)
                     continue;
                 _viewReady!.TrySetResult();
@@ -595,20 +218,28 @@ public sealed partial class Table
         }
         finally
         {
-            _preparingView = false;
-            if (_fillPending && !_detached)
-            {
-                _fillPending = false;
-                QueueFill();
-                InvalidateMeasure();
-            }
-            if (!_detached)
-            {
-                ApplyPendingScroll();
-                if (!_layoutPending)
-                    Reveal();
-                QueueCatchUp();
-            }
+            EndPreparation();
+        }
+    }
+
+    /// <summary>Run what waited for a preparation, of a flat table or a hierarchy, to end.</summary>
+    private void EndPreparation()
+    {
+        _preparingView = false;
+        if (_detached)
+            return;
+        _fill.PreparationEnded();
+        ApplyPendingScroll();
+        if (!_layoutPending)
+            Reveal();
+        QueueCatchUp();
+
+        // The host set it after the update took the selection, or no update came. Last, because
+        // SelectionChanged runs the host's code, which can start the next preparation.
+        if (_pendingSelection is { } pending)
+        {
+            _pendingSelection = null;
+            Selection = pending;
         }
     }
 
@@ -631,7 +262,7 @@ public sealed partial class Table
         return refresh;
     }
 
-    /// <summary>Give back what <see cref="TakeRefresh"/> handed to a preparation that was cancelled.</summary>
+    /// <summary>Give back what <see cref="TakeRefresh"/> handed to a preparation that did not finish.</summary>
     private void RestoreRefresh(Body.Projection.Refresh refresh)
     {
         if (refresh.All)
@@ -647,12 +278,11 @@ public sealed partial class Table
 
     private Body.Projection.Input CaptureProjection()
     {
-        var source = _source.Snapshot;
         return new Body.Projection.Input(
             new Body.Projection.Rows
             {
-                Source = source,
-                Identity = _identity,
+                Source = _source.Snapshot,
+                Identity = Identity,
                 RowType = _rowType,
             },
             new Body.Projection.Ordering
@@ -684,7 +314,6 @@ public sealed partial class Table
 
     private void ApplyProjection(Body.Projection.Prepared prepared, Body.Projection.Input input)
     {
-        var settles = prepared.Settles;
         // The rows read their held look and whether they can be acted on or dragged again only
         // when the update may have changed one of them. Whether a row can be dragged follows the
         // order's rows, which any update can change.
@@ -696,129 +325,155 @@ public sealed partial class Table
         _released = prepared.Released;
         _shownSource = input.Rows.Source;
         if (input.Holding.Caused)
-        {
             _personChange = PersonChange.None;
-        }
         if (prepared.SettleAfter is { } due)
             ScheduleSettle(due);
-        if (prepared.Changes.Edits.Length == 0)
+
+        Body.Changes changes = prepared.Changes;
+        if (changes.Changed || changes.Edits.Length > 0)
+        {
+            Update update = BeginUpdate(changes.Arrangement, changes.Changed, RowFocus());
+            _reconcilingView = true;
+            try
+            {
+                _slots!.Commit();
+                _view.Apply(changes);
+            }
+            finally
+            {
+                _reconcilingView = false;
+            }
+            changes.Return();
+            EndUpdate(update, settles: prepared.SettleAfter is null, visuals);
+        }
+        else
         {
             _slots!.Commit();
-            ReconcileDrag();
-            UpdatePlaceholder();
-            // The same rows in the same instances leave the selection as it stands.
-            if (visuals || _pendingSelection is not null)
-            {
-                ReconcileSelection(FocusState.Unfocused, null, visuals);
-            }
-            return;
+            KeepRows(visuals);
         }
 
-        // Capture how the rows hold focus, not merely that they do, and capture it before the view
-        // changes. Once the focused row's container is gone the framework has already rescued
-        // focus, carrying that container's state to whatever it landed on, which is not the row's.
-        FocusState rowFocus = RowSurfaceFocusState();
-        object? focusedItem =
-            rowFocus != FocusState.Unfocused
-            && FocusManager.GetFocusedElement(XamlRoot) is ListViewItem focusedRow
-                ? RowItem(focusedRow)
-                : null;
+        _fill.RowsShown(chosen: input.Holding.Caused, sorted: input.Ordering.Changed);
+    }
+
+    // ------------------------------------------------------------------ one update of the rows
+
+    /// <summary>
+    /// What <see cref="BeginUpdate"/> read before the rows changed, for <see cref="EndUpdate"/>. A
+    /// flat table and a hierarchy change their rows in their own way between the two calls.
+    /// </summary>
+    /// <param name="Moves">Some row joins, leaves or moves, or a flip shows other rows. Otherwise rows only take new instances.</param>
+    /// <param name="Reach">The positions the list's cache reached (<see cref="Reach"/>).</param>
+    /// <param name="CurrentAt">Where the current row stood, or -1 for a different list.</param>
+    /// <param name="Focus">How the rows held focus, and which row held it.</param>
+    private readonly record struct Update(
+        Arrangement Arrangement,
+        bool Moves,
+        int Reach,
+        int CurrentAt,
+        (FocusState State, object? Item) Focus
+    );
+
+    /// <summary>
+    /// How the rows hold keyboard focus, and the focused row when its container holds it. Read
+    /// before the view changes: once the focused row's container is gone the framework has already
+    /// rescued focus, carrying that container's state to whatever it landed on.
+    /// </summary>
+    private (FocusState State, object? Item) RowFocus()
+    {
+        FocusState state = RowSurfaceFocusState();
+        return (
+            state,
+            state != FocusState.Unfocused
+            && FocusManager.GetFocusedElement(XamlRoot) is ListViewItem row
+                ? RowItem(row)
+                : null
+        );
+    }
+
+    private Update BeginUpdate(
+        Arrangement arrangement, bool moves, (FocusState State, object? Item) focus)
+    {
+        Update update = new(
+            arrangement,
+            moves,
+            Reach(),
+            arrangement == Arrangement.DifferentList ? -1 : IndexInView(_selection.Current),
+            focus
+        );
+
         // Remove keyboard focus before containers leave so native focus rescue cannot
         // carry a row's keyboard cue onto an unrelated control.
-        if (rowFocus != FocusState.Unfocused)
+        if (moves && focus.State != FocusState.Unfocused)
             _surface?.Focus(FocusState.Pointer);
-        Body.Arrangement arrangement = prepared.Changes.Arrangement;
-        int currentAt = arrangement != Body.Arrangement.DifferentList && _selection.Current is { } current
-            ? IndexInView(current)
-            : -1;
+        return update;
+    }
 
-        bool viewMoved;
-        _reconcilingView = true;
-        try
-        {
-            _slots!.Commit();
-            _view.Apply(prepared.Changes);
-            viewMoved = prepared.Changes.Changed;
-        }
-        finally
-        {
-            _reconcilingView = false;
-        }
-        prepared.Changes.Return();
+    /// <summary>
+    /// Bring everything that follows the rows to the ones the view now has: the list's count and
+    /// containers, the drag, the placeholder, the selection and focus.
+    /// </summary>
+    /// <param name="settles">The rows took their sorted places, so the settling interval starts again.</param>
+    /// <param name="visuals">The update may have changed what the rows show besides the selection.</param>
+    private void EndUpdate(Update update, bool settles, bool visuals)
+    {
         _realized = null;
+        bool flipped = update.Arrangement != Arrangement.Told;
+
         // The first slice of a change in count goes with the update; QueueCatchUp tells the rest.
         // A position past the last row that the list builds a container for shows the platform's
         // placeholder. A flip keeps every container where it is unless the table scrolls it to
         // the top, and any other update can bring such a position into the cache, so when the
         // rows end inside the cache the update tells the whole change in count.
-        bool inPlace = arrangement != Body.Arrangement.Told
-            && InnerScrollViewer() is not { VerticalOffset: > 0 };
-        bool whole = View.Count < input.Screen.Reach && !inPlace;
+        bool inPlace = flipped && InnerScrollViewer() is not { VerticalOffset: > 0 };
+        bool whole = View.Count < update.Reach && !inPlace;
         CatchUp(whole ? long.MaxValue : Stopwatch.GetTimestamp() + SliceTicks);
-        (int first, int end) = RowsToRebind(arrangement);
+        (int first, int end) = RowsToRebind(update.Arrangement);
         RebindRows(first, end);
-
-        ReconcileDrag();
         QueueRealized();
-        // A publish that only swapped row instances changed nothing on screen, so it starts no
-        // interval.
-        if (settles && viewMoved)
-        {
-            ShowSettle();
-        }
+        ReconcileDrag();
 
-        if (viewMoved)
+        // Rows that only took new instances changed nothing on screen, so they start no interval
+        // and need no layout.
+        if (update.Moves)
         {
-            // The panel has to be told to look again. Rows placed without a notification are
-            // invisible to it, so a reorder gives it no reason to re-examine which rows it should
-            // be holding, and it goes on holding the ones it had: the owner watched a sort leave
-            // the foot of the viewport blank until something else happened to poke it seconds
-            // later. This is the one thing the list must be told when it has been told nothing
-            // else, and it says only "look", not what changed.
+            if (settles)
+                ShowSettle();
+
+            // Rows placed without a notification are invisible to the panel, so it would go on
+            // holding the containers it had and leave the foot of the viewport blank. This tells
+            // it only to look again, not what changed.
             _surface?.ItemsPanelRoot?.InvalidateMeasure();
             WaitForLayout();
         }
 
         UpdatePlaceholder();
-        object? retained = focusedItem is null
-            ? null
-            : ResolveItem(focusedItem)
-                ?? CollapsedAncestor(focusedItem);
+
+        // Focus in a row this update hid moves to its nearest shown ancestor, which is scrolled into
+        // view; a focused row that is still shown, perhaps as a new instance, stays where it is.
+        (FocusState state, object? focused) = update.Focus;
+        object? shown = focused is null ? null : ResolveItem(focused);
+        object? retained = shown ?? CollapsedAncestor(focused);
+        if (shown is null && retained is not null && state != FocusState.Unfocused)
+            ScrollIntoView(retained);
+
         bool showedSelection = _publishedSelection.Items.Count != 0;
-        ReconcileSelection(rowFocus, retained, visuals, currentAt);
-        if (arrangement != Body.Arrangement.Told)
-            ShowFlipped(arrangement, showedSelection);
+        ReconcileSelection(state, retained, visuals, update.CurrentAt);
+        if (flipped)
+            ShowFlipped(update.Arrangement, showedSelection);
     }
 
     /// <summary>
-    /// The positions an update rebinds at once; <see cref="RebindRows"/> leaves the rest of the
-    /// held containers for later. A flip shows its rows on screen first: a different list from its
-    /// first row, unless a host's <see cref="ScrollTo"/> waits, and a new order where the screen is.
+    /// End an update that left every row in its place and instance. The selection then stands,
+    /// unless a row may no longer be interactive or the host has set another one.
     /// </summary>
-    private (int First, int End) RowsToRebind(Body.Arrangement arrangement)
+    /// <param name="visuals"><inheritdoc cref="EndUpdate" path="/param[@name='visuals']"/></param>
+    private void KeepRows(bool visuals)
     {
-        if (arrangement == Body.Arrangement.DifferentList && _pendingScroll is null && ScreenRows() is int rows)
-        {
-            return (0, rows);
-        }
-
-        if (arrangement == Body.Arrangement.NewOrder
-            && _surface?.ItemsPanelRoot is ItemsStackPanel panel && panel.FirstVisibleIndex >= 0)
-        {
-            return (panel.FirstVisibleIndex, panel.LastVisibleIndex + 1);
-        }
-
-        return (0, int.MaxValue);
+        ReconcileDrag();
+        UpdatePlaceholder();
+        if (visuals || _pendingSelection is not null)
+            ReconcileSelection(FocusState.Unfocused, null, visuals);
     }
-
-    /// <summary>
-    /// How many rows the screen shows, read from the last layout: the positions a different list
-    /// shows once it starts at the top. Null before the list has laid out a row.
-    /// </summary>
-    private int? ScreenRows() =>
-        _surface?.ItemsPanelRoot is ItemsStackPanel rows && rows.FirstVisibleIndex >= 0
-            ? rows.LastVisibleIndex - rows.FirstVisibleIndex + 1
-            : null;
 
     /// <summary>
     /// Finish a flip, whose rows <see cref="RebindRows"/> put into the containers the list holds
@@ -830,24 +485,23 @@ public sealed partial class Table
     /// The old rows had selected rows. A container that showed one now shows another row, and the
     /// list is told nothing of a flip, so it reads every container's selection again.
     /// </param>
-    private void ShowFlipped(Body.Arrangement arrangement, bool showedSelection)
+    private void ShowFlipped(Arrangement arrangement, bool showedSelection)
     {
         if (_detached || _surface is null)
         {
             return;
         }
 
-        if (arrangement == Body.Arrangement.DifferentList
+        if (arrangement == Arrangement.DifferentList
             && _pendingScroll is null && InnerScrollViewer() is { VerticalOffset: > 0 } scroller)
         {
             WatchScrolling();
             _ownScroll = scroller.ChangeView(null, 0, null, disableAnimation: true);
         }
 
-        IReadOnlyList<int> realized = RealizedIndices();
-        if (showedSelection && realized.Count > 0)
+        if (showedSelection)
         {
-            ApplyRange(realized[0], realized[^1] - realized[0] + 1, select: false);
+            RefreshContainers();
         }
 
         // Each item peer still names the container it named, which now shows another row, and
@@ -856,165 +510,11 @@ public sealed partial class Table
             && FrameworkElementAutomationPeer.FromElement(_surface) is { } peer)
         {
             peer.RaiseStructureChangedEvent(
-                arrangement == Body.Arrangement.NewOrder
+                arrangement == Arrangement.NewOrder
                     ? AutomationStructureChangeType.ChildrenReordered
                     : AutomationStructureChangeType.ChildrenInvalidated,
                 null
             );
         }
     }
-
-    // ------------------------------------------------------------------ the change in count
-
-    /// <summary>
-    /// How long one slice of a change in count may run: a few milliseconds, so input waits at most
-    /// that long however many rows the count changes by.
-    /// </summary>
-    private static readonly long SliceTicks = Stopwatch.Frequency * 4 / 1000;
-
-    /// <summary>A slice of the change in count waits on the queue.</summary>
-    private bool _catchingUp;
-
-    /// <summary>The rows are scrolling, so rows that arrive wait; see <see cref="CatchUpSlice"/>.</summary>
-    private bool _scrolling;
-
-    /// <summary>The scroll viewer whose view changes <see cref="_scrolling"/> follows.</summary>
-    private ScrollViewer? _watched;
-
-    /// <summary>
-    /// The table's own scroll to a different list's first row is under way. It recycles the
-    /// containers the list holds at the old offset, which then show the new list's rows anyway,
-    /// so the rows below the screen wait for <see cref="QueueRebind"/> instead of the scroll.
-    /// </summary>
-    private bool _ownScroll;
-
-    /// <summary>Tell the list the change in count it is owed, until <paramref name="deadline"/>.</summary>
-    private void CatchUp(long deadline)
-    {
-        if (_view.Behind)
-        {
-            _view.CatchUp(deadline);
-            _realized = null;
-        }
-    }
-
-    /// <summary>
-    /// Tell the list the rest of a change in count in slices below input and below normal posted
-    /// work (contract section 5.3). A newer update replaces what is left, because each slice tells
-    /// the list what the view owes it now.
-    /// </summary>
-    private void QueueCatchUp()
-    {
-        if (_catchingUp || !_view.Behind || _detached)
-        {
-            return;
-        }
-
-        WatchScrolling();
-        _catchingUp = DispatcherQueue.TryEnqueue(
-            Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-            CatchUpSlice
-        );
-    }
-
-    /// <remarks>
-    /// Slices pause while a preparation runs, because its update can undo what they would tell,
-    /// and the update queues the next slice. Rows wait to arrive while the rows scroll, because
-    /// the list plays the insert animation on every container it builds in a layout tick with an
-    /// insert (<see cref="_layoutPending"/>), and the rows a scroll brings in would stay blank for
-    /// 300 ms; the scroll's end queues the next slice.
-    /// </remarks>
-    private void CatchUpSlice()
-    {
-        _catchingUp = false;
-        if (_detached || _preparingView || (_scrolling && _view.Arriving))
-        {
-            return;
-        }
-
-        CatchUp(Stopwatch.GetTimestamp() + SliceTicks);
-        QueueCatchUp();
-    }
-
-    /// <summary>
-    /// Tell the list of the rows up to <paramref name="item"/>'s at once, so it can scroll to that
-    /// row. The scroll then waits for the frame, because it would build its rows in the tick of
-    /// these insertions (<see cref="_layoutPending"/>).
-    /// </summary>
-    private void CatchUpTo(object item)
-    {
-        int index = IndexInView(item);
-        if (!_view.Arriving || index < _view.Count)
-        {
-            return;
-        }
-
-        _view.CatchUpTo(index);
-        _realized = null;
-        WaitForLayout();
-    }
-
-    /// <summary>Note that the list has a view change to lay out; see <see cref="_layoutPending"/>.</summary>
-    private void WaitForLayout()
-    {
-        if (!_layoutPending)
-        {
-            _layoutPending = true;
-            CompositionTarget.Rendering += OnLaidOut;
-        }
-    }
-
-    private void WatchScrolling()
-    {
-        if (InnerScrollViewer() is not ScrollViewer scroller || ReferenceEquals(scroller, _watched))
-        {
-            return;
-        }
-
-        if (_watched is not null)
-        {
-            _watched.ViewChanging -= OnRowsScrolling;
-            _watched.ViewChanged -= OnRowsScrolled;
-        }
-
-        _watched = scroller;
-        _scrolling = false;
-        scroller.ViewChanging += OnRowsScrolling;
-        scroller.ViewChanged += OnRowsScrolled;
-    }
-
-    /// <summary>The rows start or keep scrolling: held rows below the screen show their rows first.</summary>
-    private void OnRowsScrolling(object? sender, ScrollViewerViewChangingEventArgs args)
-    {
-        _scrolling = true;
-        if (!_ownScroll)
-        {
-            FlushRebind();
-        }
-    }
-
-    private void OnRowsScrolled(object? sender, ScrollViewerViewChangedEventArgs args)
-    {
-        if (!args.IsIntermediate)
-        {
-            _scrolling = false;
-            _ownScroll = false;
-            QueueCatchUp();
-        }
-    }
-
-    private void OnLaidOut(object? sender, object e)
-    {
-        CompositionTarget.Rendering -= OnLaidOut;
-        _laidOutAt = Stopwatch.GetTimestamp();
-        // The tick ends when the frame returns, so the note clears and the reveal runs past it.
-        // A view change made inside a frame, from a Loaded or a SizeChanged handler, is laid out
-        // after this event in the same frame, which is why the note cannot clear here.
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            _layoutPending = false;
-            Reveal();
-        });
-    }
-
 }

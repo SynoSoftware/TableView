@@ -108,9 +108,14 @@ internal sealed class SelectionHarness
             .OrderBy(k => k, StringComparer.Ordinal)
             .ToArray();
 
+    /// <summary>The row drag under way, or null.</summary>
+    internal object? Drag() => Proof.Field<object?>(Table, "_drag");
+
+    internal Body.Wheel Wheel() => Proof.Field<Body.Wheel>(Drag()!, "_wheel");
+
     internal Windows.Foundation.Point WheelPoint(int boundary)
     {
-        var wheel = Proof.Field<Body.Wheel>(Table, "_wheel");
+        var wheel = Wheel();
         var rail = (FrameworkElement)wheel.FindName("Rail");
         wheel.UpdateLayout();
         double center = Proof.Field<double>(wheel, "_center");

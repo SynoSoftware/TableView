@@ -57,7 +57,10 @@ internal sealed class Changes
     /// <param name="view">The rows the view shows, in order.</param>
     /// <param name="shown">The slot of each row of <paramref name="view"/>.</param>
     /// <param name="order">The slots to show, in order.</param>
-    /// <param name="targets">Each slot's index in <paramref name="order"/>, or -1.</param>
+    /// <param name="targets">
+    /// Each slot's index in <paramref name="order"/>, or -1. An order that is already the view's
+    /// reads none, so a caller that keeps the order may pass the indices of an earlier one.
+    /// </param>
     /// <param name="row">The current row of a slot in <paramref name="order"/>.</param>
     /// <param name="screen">What the list holds of the view.</param>
     /// <param name="pinned">
@@ -169,13 +172,14 @@ internal sealed class Changes
     /// The owner's requirement: when the view is repopulated, the rows that leave animate out and
     /// the rows that arrive animate in, and the table is never empty in between. Only per-row
     /// notifications give the list that; a reset drops every container and shows the new rows in
-    /// one step. So every change comes through here as removals and insertions, a sort included.
+    /// one step. A live re-sort is told the same way; a sort command and a different list are not
+    /// (<see cref="Choose"/>).
     /// <para>
     /// An order that is already the view, the same rows in the same order, costs one comparison
     /// per row and raises nothing; a new instance of a row takes its place quietly. The host
     /// re-projects after ticks that changed nothing visible, and this is what keeps that free. An
-    /// order the person chose, or one that shares no row with the view, is a different list, and
-    /// <see cref="Flip"/> replaces it in one step.
+    /// order the person chose, the shown one included, or one that shares no row with the view, is
+    /// a different list, and <see cref="Flip"/> replaces it in one step.
     /// </para>
     /// <para>
     /// Otherwise five passes, and the order of them is the point. Membership first, raised where
@@ -191,12 +195,8 @@ internal sealed class Changes
     /// The list realizes only the rows on screen, a small cache around them, and whatever it has
     /// pinned. For every other position it holds no container and no row — only a count — and it
     /// reads the row when it realizes the position. So it is told about a reorder only where it has
-    /// a container, which is 20 to 60 positions against 2,002 rows here. Telling it about the rest
-    /// was the waste: a sort once raised about 4,000 notifications, and the original host's
-    /// diagnostics section N priced one at between 56 and 113 microseconds including its layout.
-    /// Both counts came from that host's own diagnostics harness, which has been deleted, so
-    /// neither can be reproduced as written; what survives is the shape of the waste this reconcile
-    /// removes.
+    /// a container. Each notification costs the list work and layout, so telling it about the rest
+    /// would make the cost follow the number of rows.
     /// </para>
     /// </remarks>
     private bool Reconcile(
@@ -208,7 +208,8 @@ internal sealed class Changes
         bool sortCommand
     )
     {
-        if (IsAlready(order))
+        // A list the person chose starts at its first row, even when it has the rows already shown.
+        if (IsAlready(order) && !(chosen && order.Length > 0))
         {
             return false;
         }
@@ -423,8 +424,8 @@ internal sealed class Changes
     /// run's removals never move the run below it. Reports the indices it removed, in order.
     /// </summary>
     /// <remarks>
-    /// Removing from all the runs before anything is placed or inserted is what keeps today's
-    /// property that no row is in the view twice at any moment. Taking one run at a time, whole,
+    /// Removing from all the runs before anything is placed or inserted keeps every row from being
+    /// in the view twice at any moment. Taking one run at a time, whole,
     /// would hold a duplicate of every row arriving in a run from off screen until its old home was
     /// overwritten, and a focused row pinned far from the viewport makes a second run ordinary.
     /// </remarks>
@@ -669,17 +670,4 @@ internal sealed class Changes
 
         return stays;
     }
-}
-
-/// <summary>How an update reaches the list; see <see cref="Changes.Choose"/>.</summary>
-internal enum Arrangement
-{
-    /// <summary>Removals and insertions where they happen, which the list animates.</summary>
-    Told,
-
-    /// <summary>A sort command's order, flipped into the held containers at the same offset.</summary>
-    NewOrder,
-
-    /// <summary>A list the person chose, or one that shares no row with the shown one, flipped in and shown from its top.</summary>
-    DifferentList,
 }

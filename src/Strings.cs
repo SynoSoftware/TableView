@@ -48,10 +48,7 @@ public sealed class Strings
 
     // Section 12: the generated menu's action labels. They are the control's own strings and are
     // not host-overridable; only the column names in them come from the host.
-    //
-    // The three that act on one column name it. "Hide this column" was ambiguous the moment the
-    // column list moved into the same menu: "this" meant the column the menu was opened on, while
-    // the names directly below it meant themselves, and nothing on screen said which was which.
+    // The three that act on one column name it, because the menu also lists every column by name.
     internal string HideColumn(string name) => Format("column_menu", "hide", name);
 
     internal string ShowColumn(string name) => Format("column_menu", "show", name);
@@ -70,8 +67,8 @@ public sealed class Strings
 
     internal string MoveRight => Get("column_menu", "move_right");
 
-    // The destination is also announced by UI Automation; {0} is its numbered position.
-    internal string DropBeforeRow => Get("row_drag", "before_row");
+    // The destination is also announced by UI Automation.
+    internal string DropBeforeRow(int position) => Format("row_drag", "before_row", position);
 
     internal string DropAtEnd => Get("row_drag", "at_end");
 
@@ -132,7 +129,7 @@ public sealed class Strings
                 {
                     if (
                         English._text[group.Key].TryGetValue(message.Key, out string? fallback)
-                        && Arguments(message.Value).SetEquals(Arguments(fallback))
+                        && Arguments(message.Value) == Arguments(fallback)
                     )
                         messages[message.Key] = message.Value;
                 }
@@ -141,27 +138,8 @@ public sealed class Strings
         return new Strings(text);
     }
 
-    private static HashSet<int> Arguments(string value)
-    {
-        HashSet<int> indices = new();
-        for (int offset = 0; offset < value.Length; offset++)
-        {
-            if (value[offset] != '{')
-                continue;
-            if (offset + 1 < value.Length && value[offset + 1] == '{')
-            {
-                offset++;
-                continue;
-            }
-            int start = ++offset;
-            while (offset < value.Length && char.IsAsciiDigit(value[offset]))
-                offset++;
-            indices.Add(
-                int.Parse(value.AsSpan(start, offset - start), CultureInfo.InvariantCulture)
-            );
-        }
-        return indices;
-    }
+    /// <summary>How many values a message takes; a translation that takes another number is not used.</summary>
+    private static int Arguments(string message) => CompositeFormat.Parse(message).MinimumArgumentCount;
 
     private static Dictionary<string, Dictionary<string, string>>? Read(string language)
     {

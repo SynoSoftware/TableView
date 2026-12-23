@@ -553,8 +553,7 @@ acceptance gap, not a claim inferred from a successful build.
 
 This evidence is for the first implementation, which captured the hierarchy on
 the UI thread and projected it through `Body.Projection`. The worker-built
-`Body.Tree` that replaced it (November 2026) has not been built, run or
-captured yet.
+`Body.Tree` replaced it in November 2026.
 
 The library, Files host and Project plan sample implement this extension. The
 Files host retains its existing wanted and priority model; toolbar, context,

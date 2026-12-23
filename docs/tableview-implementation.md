@@ -14,24 +14,30 @@ for this documentation review.
 | Public control, template lifetime, composition | [Table](../src/Table.cs) and its parts in [Table/](../src/Table/). |
 | Source subscription and coherent source capture | [Body.Source](../src/Body/Source.cs). |
 | Optional hierarchy callbacks and child-collection subscriptions | [Hierarchy](../src/Hierarchy.cs), configured by `Schema<TRow>.Hierarchy`. |
-| A hierarchy's immutable private view: captured groups, open rows, index ↔ row, and the worker step that builds the next view with its splices | [Body.Tree](../src/Body/Tree.cs) and [its growth](../src/Body/Tree/Growth.cs); each row's parent, index and children are in [Body.Places](../src/Body/Places.cs). [Table/Hierarchy](../src/Table/Hierarchy.cs) gathers requests and applies results. |
+| A hierarchy's immutable private view: captured groups, open rows, index ↔ row, and the worker step that builds the next view with its splices | [Body.Tree](../src/Body/Tree.cs) and [its growth](../src/Body/Tree/Growth.cs); each row's parent, index and children are in [Body.Places](../src/Body/Places.cs). [Body.Tree.Requests](../src/Body/Tree/Requests.cs) gathers what the host and the person asked and keeps what waits or was refused; [Table/Hierarchy](../src/Table/Hierarchy.cs) prepares and applies it. |
 | Worker ordering, holds and sorted merge of a flat table for one update | [Body.Projection](../src/Body/Projection.cs), from the source snapshot and UI state captured by [Table/View](../src/Table/View.cs). |
 | Each row's slot of a flat table and what updates keep by slot: view index, source numbering, stale sort keys; committed on the UI thread, or, for a list that shares no row with the view, swapped for a key map the worker built | [Body.Slots](../src/Body/Slots.cs); the column's kept sort keys are [Body.SortKeys](../src/Body/SortKeys.cs). |
 | Worker collection-edit planning, from what the list holds (`Changes.Screen`) | [Body.Changes](../src/Body/Changes.cs). |
 | Displayed sequence, applying prepared edits and the selected state the list reads | [Body.View](../src/Body/View.cs). It has two faces: `Rows`, every row the table shows, and the collection itself, the positions the list has been told of. |
-| Telling the list a change in count in slices, and showing a different list's rows in the containers below the screen | `CatchUp` and `QueueRebind` in [Table/View](../src/Table/View.cs). |
-| Effective layout | [EffectiveLayout](../src/EffectiveLayout.cs). |
-| Realized items reported to the host | `RealizedItems` in [Table/View](../src/Table/View.cs), read from the row panel's cache range; the panel's `CacheLength` in [Generic.xaml](../src/Themes/Generic.xaml) sets the margin. |
+| Telling the list a change in count in slices, and showing a different list's rows in the containers below the screen | `CatchUp` in [Table/CatchUp](../src/Table/CatchUp.cs) and `QueueRebind` in [Table/Realized](../src/Table/Realized.cs). |
+| One update of the rows, flat or hierarchy: focus, count, containers, selection | `BeginUpdate` and `EndUpdate` in [Table/View](../src/Table/View.cs); a flat table and a hierarchy change their rows in their own way between the two. |
+| Effective layout, each column's last fit, and the scaling that fills the width | [EffectiveLayout](../src/EffectiveLayout.cs). |
+| Saving and restoring the layout | [Table/Layout](../src/Table/Layout.cs). |
+| When automatic fill runs | [Fill](../src/Fill.cs); [Table/Columns](../src/Table/Columns.cs) measures the fits. |
+| Realized items reported to the host | `RealizedItems` in [Table/Realized](../src/Table/Realized.cs), read from the row panel's cache range; the panel's `CacheLength` in [Generic.xaml](../src/Themes/Generic.xaml) sets the margin. |
 | Shared header and row arrangement | [CellsPanel](../src/CellsPanel.cs). |
 | Hierarchy cell indentation and disclosure | [Body.HierarchyCell](../src/Body/HierarchyCell.cs), created only for the hierarchy column, with a `SubtleButton` as its expander. |
 | Selection, current item, anchor, and logical focus | [SelectionState](../src/SelectionState.cs). |
 | Item identity: each item's key and how keys compare, for selection, slots, holds and hierarchy capture | `ItemIdentity` in [SelectionState.cs](../src/SelectionState.cs). |
-| Row pointer arbitration | [Table input](../src/Table/Input.cs). |
+| Row handlers, hit testing and context requests | [Table/Input](../src/Table/Input.cs). |
+| Row pointer arbitration | [Table/Gestures](../src/Table/Gestures.cs); one [Press](../src/Press.cs) from the button going down until its gesture ends. |
+| Row keys, and row focus and reveals | [Table/Keyboard](../src/Table/Keyboard.cs) and [Table/Focus](../src/Table/Focus.cs). |
 | Pointer and release input | [Table holding](../src/Table/Holding.cs); [Body.Projection](../src/Body/Projection.cs) prepares holds and the pointed row's frozen place. |
-| Marquee geometry | [Body.Marquee](../src/Body/Marquee.cs), driven by the arbiter. |
-| Numbered order and drag wheel | [Order](../src/Order.cs) captures host positions; [Table/Reordering](../src/Table/Reordering.cs) owns the gesture snapshot and request; [Body.Wheel](../src/Body/Wheel.xaml.cs) owns popup rendering and gap geometry. |
+| Marquee geometry | [Body.Marquee](../src/Body/Marquee.cs), one for each gesture, driven by the arbiter. |
+| Keys while a pointer gesture runs, Escape above all | [GestureKeys](../src/GestureKeys.cs), used by the marquee, the row drag and the header's gestures. |
+| Numbered order and drag wheel | [Order](../src/Order.cs) captures host positions; [Table/Reordering](../src/Table/Reordering.cs) decides which rows can be dragged and raises the request; [Body.Drag](../src/Body/Drag.cs) holds the order, the moving rows and the destination while a drag runs; [Body.Wheel](../src/Body/Wheel.xaml.cs) owns popup rendering and gap geometry. |
 | Header gestures and generated menu | [Header.Strip](../src/Header/Strip.cs) and [Header.Menu](../src/Header/Menu.cs). |
-| Generic control text | [Strings](../src/Strings.cs), reading the embedded [en.json](../src/Resources/en.json). |
+| Generic control text | [Strings](../src/Strings.cs), reading the embedded catalogues in [Resources](../src/Resources/), one per language. |
 
 The source capture and displayed sequence serve different roles: one receives
 host items, the other presents the private view. Neither owns domain records or
@@ -72,8 +78,7 @@ instances and changes in visual order.
 Pointer, keyboard, menu, and automation paths must reach the same operations.
 Marquee and drag visuals do not decide which gesture is active.
 
-The private view sends native bindable-vector insert, remove and replacement
-events. The nongeneric sender uses a fixed interface ID instead of generating a
+The private view sends native bindable-vector insert and remove events. The nongeneric sender uses a fixed interface ID instead of generating a
 generic vector ID for every callback. It also avoids projecting .NET
 collection-event arguments and their item lists for every membership change,
 a measured cost on large Library searches. It raises every event with one
@@ -86,10 +91,11 @@ the row's container and after every range call, and keeps no selection of its
 own, so a reconcile leaves nothing to re-apply and the list never scrolls to a
 selected row on the table's behalf.
 
-The current arbiter has `None`, `Pressed`, `Marquee`, and `RowDrag` phases. Earlier
-notes describing a `Committed` phase and calling the marquee during a row drag
-are stale; inspect the current transitions before proposing a fix. Deferred click
-decisions preserve the press/release contract, not an accidental processing delay.
+A press is one `Press` object, null when no button is down. The gesture it
+becomes at the threshold is a `Body.Marquee` or a `Body.Drag`, each null while
+it does not run, so the table keeps no phase of its own that could disagree with
+them. Deferred click decisions preserve the press/release contract, not an
+accidental processing delay.
 
 Keep reconciliation bounded by the containers the list actually holds, and
 membership by the positions its cache reaches; past them the view tells the list
@@ -111,50 +117,51 @@ one value. The contract's restriction on new named style resources does not
 prohibit a local spacing default inside the template. Theme-sensitive colors
 still use the platform resources required by the contract.
 
-`Table.QueueFill` coalesces load, width and ancestor-visibility notifications into
-one fill after visible layout, then detaches its layout listener. It uses the
-same fit and scale as `FitWidth`, without raising a persistence notification.
-`PrepareView` calls `FillViewport` after it applies the first rows after a
-fill that found none (`_filledEmpty`). During a preparation that call only sets
-`_fillPending`; the preparation's end queues the fill, which runs from
-`LayoutUpdated` after the layout that realizes the new rows. WinUI raises
-`LayoutUpdated` inside that layout and lays out again what the handler changes
-before the frame renders (`CLayoutManager::UpdateLayout`), so the new rows and
-the new widths appear in one frame. After a sort command's first order
-(`Ordering.Changed`; `sortChanged` in a hierarchy), it calls
-`DelayFillAfterSort`, which restarts the `_fillDelay` timer for one second and
-sets `_fillOnlyIfCut`, unless a fill of another kind already waits. At the
-tick, `OnFillDue` then fills only when `ShowsCutAFillCanShow` finds, in a
-panel a fit measures, a watched text block or a generated header label
-(`Header.Cell.CutsLabel`) that is cut off in a column `FillCanShowCut`
-accepts. After a list the person chose
-(`Holding.Caused`, which `Withdraw` arms), `PrepareView` calls `DelayFill`
-instead, which restarts the one-shot 300-ms `_fillDelay` timer; `Withdraw`, a
-completed column resize (`ResizeColumn`) and `ResetLayout` stop it. Its tick,
-`OnFillDue`, starts the wait again during a preparation or a header gesture
-(`Strip.HasGesture`), skips an empty view, and otherwise calls `FillViewport`.
+`Fill` hears what happens to the table and decides when it fills. `Fill.Queue`
+coalesces load, width and ancestor-visibility notifications into one fill after
+visible layout, then detaches its layout listener. The fill uses the same fit
+and scale as `FitWidth`, without raising a persistence notification.
+`Table.PrepareView` and the hierarchy's update report each update with
+`Fill.RowsShown`, which chooses:
+
+- the first rows after a fill that found none (`_foundNoRows`) fill at once.
+  During a preparation that only sets `_afterPreparation`; the preparation's end
+  queues the fill, which runs from `LayoutUpdated` after the layout that
+  realizes the new rows. WinUI raises `LayoutUpdated` inside that layout and
+  lays out again what the handler changes before the frame renders
+  (`CLayoutManager::UpdateLayout`), so the new rows and the new widths appear in
+  one frame;
+- a list the person chose fills after `ContentWait`;
+- a sort command fills after `SortWait`, and only when `Table.ShowsCut` finds,
+  in a panel a fit measures, a watched text block or a generated header label
+  (`Header.Cell.CutsLabel`) that is cut off in a column `FillCanShowCut`
+  accepts, unless a fill of another kind already waits.
+
+`Withdraw`, a completed column resize (`ResizeColumn`) and `ResetLayout` stop
+the wait. When it ends, `OnWaited` starts it again during a preparation or a
+header gesture (`Strip.HasGesture`), skips an empty view, and otherwise fills.
 A row panel watches the text blocks of each cell's template, which it finds
 once, in the first measure that builds that template (`CellsPanel.WatchCuts`),
 and keeps them for `ShowsCut`; until then the cell waits in `_unwatched`. A text block that starts to cut its
 text off calls `Table.FillAfterCut` unless the panel's last arrange showed a new
-row (`_arrangedNewRow`). `FillAfterCut` restarts the same timer when the row
+row (`_arrangedNewRow`). `FillAfterCut` starts the same wait again when the row
 is one a fit measures and `FillCanShowCut` accepts the column: automatic fill
-is on, no width the person set is in force (`_personSized`, which every fill
-clears), and the column is at least as wide as its last fit (`_fittedWidths`),
-was empty at that fit (`_emptyColumns`), or has no fit. Every `FillViewport` call stops the timer,
+is on, no width the person set is in force (`Fill.ServesCuts`; every fill ends
+that), and the column is at least as wide as its last fit
+(`EffectiveColumn.FittedWidth`), was empty at that fit (`IsEmpty`), or has no fit. Every fill stops the wait,
 because any fill serves the list on screen. A fit reads its rows once for all
 the columns it fits (`FitEach`) and invalidates each row panel once. A fit
 leaves out a row whose cells do not show the view's row at its index, because
 the rows below the screen show a different list's rows only after
 `QueueRebind`. It reads the cells' row (`CellsPanel.DataContext`), not the
 container's `Content`: the container can hold the new row while its cells still
-show the old one. `FillViewport` owns the automatic fill switch: it returns at once
-while `IsAutomaticFillEnabled` is off.
-`Table/Columns.cs` handles successive size changes with a one-shot 150-ms timer.
+show the old one. `Fill.Now` owns the automatic fill switch: it returns at once
+while `Fill.IsEnabled` is off.
+`Fill` handles successive size changes with a one-shot 150-ms timer.
 The first change discards the fitted widths; following changes reuse them and
 the empty columns that measurement found, restarting the timer each time.
 The scale uses one fill minimum for both empty-column slack and width clamping
-(`FillMinimum`): the unscaled fitted width when `CanShrink` is false, the
+(`EffectiveColumn.FillMinimum`): the unscaled fitted width when `CanShrink` is false, the
 declared minimum for an empty column, and otherwise `Column.DefaultWidth` or
 the unscaled fitted width when narrower.
 Width clamping also uses a fill maximum: the unscaled fitted width when `CanGrow`
@@ -181,8 +188,8 @@ formatting can stay lazy so invisible cells do not allocate display strings.
 
 `Header.Cell` owns generated full/short label selection. Its fit uses the short
 label when provided; normal layout uses the full label whenever it fits.
-`Header.Content` measures the label and the sorted column's glyph together and
-always arranges the glyph, so a fit includes it and the label takes the rest.
+The header template's grid gives the sorted column's glyph its own width and
+the label the rest, so a fit includes the glyph.
 The glyph is collapsed on every other column and takes no room.
 
 The native container paints selection and keyboard focus. The row template
@@ -301,7 +308,8 @@ subscribe while open. The standalone default remains English. The product's
 captures switch language live with the table present, but they check retained
 input and focus, not that headers and menus show the new text.
 
-`Body.Source` suspends collection subscriptions on unload, recaptures notifying
+The table suspends the hierarchy's child collections and `Body.Source` on unload.
+`Body.Source` drops its collection subscription then, recaptures notifying
 sources on reload and retains plain snapshots. Explicit detached setters reconcile
 logical selection and ordering without touching containers. A snapshot is
 validated before it is accepted; the table does not undo an assignment when

@@ -13,7 +13,6 @@ public sealed partial class Table
 {
     private Selection _publishedSelection = Selection.Empty;
     private Selection? _pendingSelection;
-    private ListViewSelectionMode _selectionMode = ListViewSelectionMode.Extended;
     private Action? _cancelPreparation;
 
     /// <summary>
@@ -80,16 +79,22 @@ public sealed partial class Table
     /// <summary>Row visuals re-read the table's selected and current state when this fires.</summary>
     internal event EventHandler? RowVisualsChanged;
 
+    private void RefreshRowVisuals()
+    {
+        _packetMoves = null;
+        RowVisualsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     /// <summary>Setup-only. Default <see cref="ListViewSelectionMode.Extended"/>.</summary>
     public ListViewSelectionMode SelectionMode
     {
-        get => _selectionMode;
+        get => _selection.Mode;
         set
         {
             RequireSetup();
             if (!Enum.IsDefined(value))
                 throw new ArgumentOutOfRangeException(nameof(value));
-            _selectionMode = value;
+            _selection.Mode = value;
         }
     }
 
@@ -118,20 +123,20 @@ public sealed partial class Table
             }
             if (SameSelection(_publishedSelection, value))
                 return;
-            SyncSelectionPolicy();
             CancelGesture();
             _selection.SetSelection(value.Items, value.Current, View);
             CommitSelection();
         }
     }
 
-    /// <summary>The selected packet in current visual row order.</summary>
-    internal IReadOnlyList<object> SelectedItems => Selection.Items;
+    /// <summary>
+    /// The packet the rows show as selected, in current visual row order. A gesture acts on what the
+    /// person sees, so it reads this and not <see cref="Selection"/>, which already gives a
+    /// selection the host set while an update is prepared.
+    /// </summary>
+    internal IReadOnlyList<object> SelectedItems => _publishedSelection.Items;
 
     internal bool IsRowSelected(object? item) => item is not null && _selection.IsSelected(item);
-
-    internal bool IsRowCurrent(object? item) =>
-        item is not null && _selection.IsSame(item, _selection.Current);
 
     /// <summary>
     /// Section 15: an already-selected row keeps the whole selected packet, and any other row
@@ -153,8 +158,6 @@ public sealed partial class Table
     /// <param name="currentAt">Where the current row stood before the update; see <see cref="SelectionState.Reconcile"/>.</param>
     private void ReconcileSelection(FocusState rowFocus, object? focusedItem, bool visuals, int currentAt = -1)
     {
-        SyncSelectionPolicy();
-
         if (_pendingSelection is Selection pending)
         {
             _pendingSelection = null;
@@ -169,10 +172,10 @@ public sealed partial class Table
                 currentAt
             );
         }
-        if (_gesture == RowGesture.Marquee)
+        if (_marquee is { } marquee && _press is { } press)
         {
-            _marquee.Refresh();
-            _selection.SetMarqueeSelection(MarqueeItems(), View);
+            marquee.Refresh();
+            _selection.SetMarqueeSelection(MarqueeItems(marquee, press), View);
         }
 
         if (!_detached)
@@ -183,15 +186,6 @@ public sealed partial class Table
     }
 
     // ------------------------------------------------------------------ commit
-
-    /// <summary>
-    /// The setup-only policy the model needs. Read live; changing it late is a config error. The
-    /// model's interaction predicate is <see cref="IsInteractive"/>, given once at construction.
-    /// </summary>
-    private void SyncSelectionPolicy()
-    {
-        _selection.Mode = SelectionMode;
-    }
 
     /// <summary>
     /// Publish after compound model updates, so observers see only the final packet
@@ -205,7 +199,7 @@ public sealed partial class Table
     {
         _pendingSelection = null;
         Selection previous = _publishedSelection;
-        Selection next = new(BuildSelectedPacket(out int[] shown), _selection.Current);
+        Selection next = new(BuildSelectedPacket(), _selection.Current);
         bool changed = !SameSelection(previous, next);
         _publishedSelection = next;
         if (changed)
@@ -214,12 +208,12 @@ public sealed partial class Table
         {
             if (changed)
             {
-                RefreshContainers(previous, shown);
+                RefreshContainers();
             }
 
             if (changed || visuals)
             {
-                RowVisualsChanged?.Invoke(this, EventArgs.Empty);
+                RefreshRowVisuals();
             }
             if (changed && _surface is not null && Body.Surface.SelectionListens)
                 _surface.RaiseSelectionEvents(
@@ -236,7 +230,7 @@ public sealed partial class Table
     /// <summary>The rows of <paramref name="selection"/> that <paramref name="other"/> lacks.</summary>
     private object[] Except(Selection selection, Selection other)
     {
-        HashSet<object> others = new(other.Items, _identity);
+        HashSet<object> others = new(other.Items, Identity);
         return selection.Items.Where(item => !others.Contains(item)).ToArray();
     }
 
@@ -256,118 +250,32 @@ public sealed partial class Table
         return true;
     }
 
-    /// <summary>
-    /// The selected rows in view order, after those the view does not show, and in
-    /// <paramref name="shown"/> the view positions of the shown ones, ascending.
-    /// </summary>
-    private object[] BuildSelectedPacket(out int[] shown)
+    /// <summary>The selected rows in view order, after those the view does not show.</summary>
+    private object[] BuildSelectedPacket()
     {
         object[] packet = _selection.Items.ToArray();
         // Each key holds a row's position and, below it, the row's place in the set, so the
         // sort keeps the set's order among the rows the view does not show.
         long[] keys = new long[packet.Length];
-        int hidden = 0;
         for (int index = 0; index < packet.Length; index++)
         {
-            int position = IndexInView(packet[index]);
-            if (position < 0)
-            {
-                hidden++;
-            }
-
-            keys[index] = ((long)position << 32) | (uint)index;
+            keys[index] = ((long)IndexInView(packet[index]) << 32) | (uint)index;
         }
 
         Array.Sort(keys, packet);
-        shown = new int[packet.Length - hidden];
-        for (int index = 0; index < shown.Length; index++)
-        {
-            shown[index] = (int)(keys[hidden + index] >> 32);
-        }
-
         return packet;
     }
 
     /// <summary>
-    /// Tell the list which rows changed selected state since the last commit, one range call per
-    /// run of rows, so it re-reads their containers from the view. A row the view no longer shows
-    /// needs nothing: its container is gone, and a container the list builds reads the view as it
-    /// is. The list's own gestures also end in a range call, and the view answers those with the
-    /// state the table has already settled, so the list corrects itself.
+    /// Make the list read the selected state of the containers it holds again. The private view
+    /// answers for the selection and ignores a range call, and after one, whatever its range, the
+    /// list asks the view about every container.
     /// </summary>
-    /// <param name="shown">The view positions of the selected rows, ascending.</param>
-    private void RefreshContainers(Selection previous, int[] shown)
+    private void RefreshContainers()
     {
-        if (_detached || _surface is null || View.Count == 0)
+        if (!_detached && View.Count > 0)
         {
-            return;
-        }
-
-        int[] before = new int[previous.Items.Count];
-        int count = 0;
-        foreach (object item in previous.Items)
-        {
-            int position = IndexInView(item);
-            if (position >= 0)
-            {
-                before[count++] = position;
-            }
-        }
-
-        Array.Sort(before, 0, count);
-        int start = -1;
-        int last = -1;
-        bool selecting = false;
-        int now = 0;
-        int then = 0;
-        // Both lists ascend, so one merge meets the rows that changed state in view order.
-        while (now < shown.Length || then < count)
-        {
-            int index;
-            bool select;
-            if (then == count || (now < shown.Length && shown[now] < before[then]))
-            {
-                index = shown[now++];
-                select = true;
-            }
-            else if (now == shown.Length || before[then] < shown[now])
-            {
-                index = before[then++];
-                select = false;
-            }
-            else
-            {
-                now++;
-                then++;
-                continue;
-            }
-
-            if (start >= 0 && (index != last + 1 || select != selecting))
-            {
-                ApplyRange(start, last - start + 1, selecting);
-                start = -1;
-            }
-            if (start < 0)
-            {
-                start = index;
-                selecting = select;
-            }
-            last = index;
-        }
-        if (start >= 0)
-            ApplyRange(start, last - start + 1, selecting);
-    }
-
-    private void ApplyRange(int first, int length, bool select)
-    {
-        ItemIndexRange range = new(first, (uint)length);
-        if (select)
-        {
-            _surface!.SelectRange(range);
-        }
-        else
-        {
-            _surface!.DeselectRange(range);
+            _surface?.DeselectRange(new ItemIndexRange(0, 1));
         }
     }
 }

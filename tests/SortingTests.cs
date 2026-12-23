@@ -644,7 +644,7 @@ public class SortingTests
         {
             SortHarness h = await SortHarness.LoadAsync(Enumerable.Range(0, 60).ToArray());
             ListView surface = h.Surface();
-            h.Table.Selection = new Selection([h.Rows[1], h.Rows[3]], h.Rows[3]);
+            h.Table.Selection = new Selection(new object[] { h.Rows[1], h.Rows[3] }, h.Rows[3]);
             h.Table.UpdateLayout();
             int[] held = HeldIndices(surface, 60);
             DependencyObject[] before = held.Select(surface.ContainerFromIndex).ToArray();

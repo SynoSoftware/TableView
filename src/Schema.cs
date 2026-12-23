@@ -82,8 +82,7 @@ public sealed class Schema<TRow>
     {
         ArgumentNullException.ThrowIfNull(key);
         _table.RequireSetup();
-        _table.ItemKey = item => key((TRow)item);
-        _table.KeyComparer = new KeyEquality<TKey>();
+        _table.Identity.SetKey(item => key((TRow)item), new KeyEquality<TKey>());
         return this;
     }
 

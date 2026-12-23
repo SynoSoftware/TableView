@@ -324,7 +324,7 @@ public class ColumnFitTests
 
             table.Withdraw();
             table.ItemsSource = Rows(20, 100);
-            Proof.Call(table, "OnFillDue");
+            Proof.Call(Proof.Field<object>(table, "_fill"), "OnWaited");
             await table.ViewReady;
             table.UpdateLayout();
 
@@ -437,7 +437,7 @@ public class ColumnFitTests
                 "the layout that shows the order fills nothing"
             );
             Assert.IsTrue(FillWaits(table), "the order cut the long value off, so a fill waits");
-            Proof.Call(table, "OnFillDue");
+            Proof.Call(Proof.Field<object>(table, "_fill"), "OnWaited");
             table.UpdateLayout();
             double filled = TableHarness.EffectiveWidth(table, "a");
             Assert.IsTrue(filled > fitted + 50, "the wait ended and the fill showed the long value");
@@ -456,7 +456,7 @@ public class ColumnFitTests
 
             table.Sort = new Sort(a, SortDirection.Ascending);
             await SettleAsync(table);
-            Proof.Call(table, "OnFillDue");
+            Proof.Call(Proof.Field<object>(table, "_fill"), "OnWaited");
             table.UpdateLayout();
 
             Assert.AreEqual(
@@ -512,7 +512,7 @@ public class ColumnFitTests
             Assert.AreEqual(150d, TableHarness.EffectiveWidth(table, "a"), 0.01);
             Assert.AreEqual(450d, TableHarness.EffectiveWidth(table, "b"), 0.01);
 
-            var timer = Proof.Field<Microsoft.UI.Dispatching.DispatcherQueueTimer>(table, "_resizeDue");
+            var timer = Proof.Field<Microsoft.UI.Dispatching.DispatcherQueueTimer>(Proof.Field<object>(table, "_fill"), "_resizing");
             await TableHarness.WaitUntilAsync(() => !timer.IsRunning, "the resize burst to settle");
             Assert.AreEqual(300d, TableHarness.EffectiveWidth(table, "a"), 0.01);
             Assert.AreEqual(300d, TableHarness.EffectiveWidth(table, "b"), 0.01);
@@ -537,7 +537,7 @@ public class ColumnFitTests
 
             table.Width = 600;
             table.UpdateLayout();
-            var timer = Proof.Field<Microsoft.UI.Dispatching.DispatcherQueueTimer>(table, "_resizeDue");
+            var timer = Proof.Field<Microsoft.UI.Dispatching.DispatcherQueueTimer>(Proof.Field<object>(table, "_fill"), "_resizing");
             await TableHarness.WaitUntilAsync(() => !timer.IsRunning, "the first resize to settle");
             double before = TableHarness.EffectiveWidth(table, "a");
 
@@ -973,7 +973,7 @@ public class ColumnFitTests
 
     /// <summary>A fill waits for the content to settle (section 10).</summary>
     private static bool FillWaits(Table table) =>
-        Proof.Field<Microsoft.UI.Dispatching.DispatcherQueueTimer?>(table, "_fillDelay")?.IsRunning
+        Proof.Field<Microsoft.UI.Dispatching.DispatcherQueueTimer?>(Proof.Field<object>(table, "_fill"), "_wait")?.IsRunning
         == true;
 
     private static async Task SettleAsync(Table table)

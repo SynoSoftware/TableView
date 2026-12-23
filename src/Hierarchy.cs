@@ -4,8 +4,8 @@ using System.Collections.Specialized;
 namespace Syno.TableView;
 
 /// <summary>
-/// A hierarchy table's host callbacks, the rows it shows (<see cref="Tree"/>), and the notifying
-/// child collections it observes. The UI thread owns it; the preparation worker reads only the
+/// A hierarchy table's host callbacks, the rows it shows (<see cref="Tree"/>), what was asked to
+/// change them (<see cref="Requests"/>), and the notifying child collections it observes. The UI thread owns it; the preparation worker reads only the
 /// callbacks, which hierarchy.md requires to be pure reads.
 /// </summary>
 internal sealed class Hierarchy(
@@ -29,10 +29,14 @@ internal sealed class Hierarchy(
     /// <summary>The rows the table shows now, which the view reads.</summary>
     internal Body.Tree Tree { get; set; } = null!;
 
+    /// <summary>What was asked of <see cref="Tree"/> and is not shown yet.</summary>
+    internal Body.Tree.Requests Requests { get; private set; } = null!;
+
     /// <summary>Start with no rows, under the table's row identity.</summary>
     internal void Start(ItemIdentity identity)
     {
         Tree = new Body.Tree(identity);
+        Requests = new Body.Tree.Requests(this, identity);
         _sources = new(identity);
     }
 
@@ -58,16 +62,44 @@ internal sealed class Hierarchy(
     /// Whether the person can expand the row: it has children, or the host has some it has
     /// not supplied yet. Supplied children take precedence over the host's flag.
     /// </summary>
-    internal bool IsExpandable(Body.Tree.Node node) =>
-        node.Children is not null || HasUnrealizedChildren(node.Item);
+    internal bool IsExpandable(object item, bool hasChildren) =>
+        hasChildren || hasUnrealizedChildren?.Invoke(item) == true;
 
-    internal bool HasUnrealizedChildren(object item) => hasUnrealizedChildren?.Invoke(item) == true;
+    internal bool IsExpandable(Body.Tree.Node node) => IsExpandable(node.Item, node.Children is not null);
+
+    /// <summary>
+    /// Copy the notifying children of a row of <paramref name="tree"/> into a request and observe
+    /// them. The host changes such a collection on the UI thread, so only the UI thread reads it.
+    /// Returns whether the row's children are observed.
+    /// </summary>
+    internal bool CopyChildren(object row, Body.Tree tree, Body.Tree.Request into)
+    {
+        if (tree.Find(row) is not { } node)
+            return false;
+        // The instance the tree holds now, which a notice for an earlier instance may not name.
+        row = node.Item;
+        IEnumerable source = ChildrenOf(row);
+        if (source is not INotifyCollectionChanged notifying)
+        {
+            // The row's children are no longer a collection the table follows.
+            Release(row);
+            into.Named.Add(row);
+            return false;
+        }
+
+        Observe(notifying, row);
+        object[] rows = Body.Source.Read(source);
+        // An empty collection for a row with no children changes nothing, so it asks the worker nothing.
+        if (rows.Length > 0 || node.Children is not null)
+            into.Copies[row] = (source, rows);
+        return true;
+    }
 
     /// <summary>
     /// Follow a row's notifying children until <see cref="Release"/>. A row given a new
     /// collection stops following the one before.
     /// </summary>
-    internal void Observe(INotifyCollectionChanged source, object parent)
+    private void Observe(INotifyCollectionChanged source, object parent)
     {
         if (_sources.TryGetValue(parent, out INotifyCollectionChanged? followed))
         {

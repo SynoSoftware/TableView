@@ -44,7 +44,6 @@ public sealed partial class Strip : Control
         InputSystemCursorShape.SizeWestEast
     );
 
-    private readonly KeyEventHandler _cancelOnEscape;
     private readonly TranslateTransform _markerOffset = new();
 
     private FrameworkElement? _clip;
@@ -53,7 +52,6 @@ public sealed partial class Strip : Control
     private FrameworkElement? _marker;
     private Popup? _resizeGuide;
     private Table? _owner;
-    private int _activeIndex = -1;
 
     private HeaderGesture _gesture;
 
@@ -79,7 +77,7 @@ public sealed partial class Strip : Control
     /// its release is then not a click on the header.
     /// </summary>
     private bool _dragged;
-    private UIElement? _escapeRoot;
+    private GestureKeys? _keys;
     private bool _showingResizeCursor;
 
     private Strings Text => _owner?.Strings ?? Strings.English;
@@ -94,9 +92,7 @@ public sealed partial class Strip : Control
     {
         DefaultStyleKey = typeof(Strip);
         AutomationProperties.SetName(this, Text.HeaderStripAccessibleName);
-        GotFocus += OnHeaderGotFocus;
         ContextRequested += OnContextRequested;
-        _cancelOnEscape = OnRootKeyDown;
         Unloaded += (_, _) => CancelGesture();
     }
 
@@ -156,26 +152,10 @@ public sealed partial class Strip : Control
         _clip.Clip = _clipBounds;
     }
 
-    private void OnHeaderGotFocus(object sender, RoutedEventArgs e)
-    {
-        if (e.OriginalSource is not DependencyObject source)
-        {
-            return;
-        }
-
-        Cell? cell = FindCell(source, out _);
-        if (cell is null || _panel is null)
-        {
-            return;
-        }
-
-        _activeIndex = _panel.Children.IndexOf(cell);
-    }
-
     protected override void OnKeyDown(KeyRoutedEventArgs e)
     {
-        FindCell(e.OriginalSource as DependencyObject, out bool passive);
-        if (e.Handled || !passive)
+        Cell? focused = FindCell(e.OriginalSource as DependencyObject, out bool passive);
+        if (e.Handled || focused is null || _panel is null || !passive)
         {
             base.OnKeyDown(e);
             return;
@@ -195,31 +175,26 @@ public sealed partial class Strip : Control
             return;
         }
 
-        int count = _panel?.Children.Count ?? 0;
         bool navigationKey =
             e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End;
 
-        if (_owner is null || count == 0 || !navigationKey)
+        if (_owner is null || !navigationKey)
         {
             base.OnKeyDown(e);
             return;
         }
 
-        int current = _activeIndex < 0 ? 0 : Math.Min(_activeIndex, count - 1);
+        int current = _panel.Children.IndexOf(focused);
+        int last = _panel.Children.Count - 1;
         int target = e.Key switch
         {
             VirtualKey.Left => current + _owner.LeftStep,
             VirtualKey.Right => current - _owner.LeftStep,
             VirtualKey.Home => 0,
-            _ => count - 1,
+            _ => last,
         };
 
-        target = Math.Clamp(target, 0, count - 1);
-        if (_panel!.Children[target] is Control cell && cell.Focus(FocusState.Keyboard))
-        {
-            _activeIndex = target;
-        }
-
+        (_panel.Children[Math.Clamp(target, 0, last)] as Control)?.Focus(FocusState.Keyboard);
         e.Handled = true;
     }
 
@@ -229,8 +204,7 @@ public sealed partial class Strip : Control
     {
         base.OnPointerPressed(e);
 
-        // A press with a gesture still live is a second button, or a release that never arrived
-        // because an uncaptured press left the strip. Either way the live one is over.
+        // A press with a gesture still live is a second button, which ends the live one.
         if (_gesture != HeaderGesture.None)
         {
             CancelGesture();
@@ -261,8 +235,9 @@ public sealed partial class Strip : Control
 
         // Section 11 arms a drag from the passive header only, and leaves the click itself
         // unhandled so a press that never crosses the threshold still reaches the header's sort.
+        // The hierarchy column does not move.
         Cell? cell = FindCell(e.OriginalSource as DependencyObject, out bool passive);
-        if (!passive || ColumnOf(cell) is not EffectiveColumn column)
+        if (!passive || ColumnOf(cell) is not { IsHierarchy: false } column)
         {
             return;
         }
@@ -362,6 +337,17 @@ public sealed partial class Strip : Control
     {
         base.OnPointerExited(e);
 
+        // A press takes no capture, so its release outside the strip never arrives here. Exits
+        // also bubble up from every cell the pointer leaves, and those keep the press.
+        if (
+            _gesture == HeaderGesture.Pressed
+            && e.Pointer.PointerId == _pointerId
+            && !Table.Covers(this, e.GetCurrentPoint(this).Position)
+        )
+        {
+            EndGesture();
+        }
+
         if (_gesture == HeaderGesture.None)
         {
             ShowResizeCursor(false);
@@ -377,32 +363,23 @@ public sealed partial class Strip : Control
     {
         base.OnTapped(e);
 
-        if (
-            _dragged
-            || (
-                Table.IsMouseOrPen(e.PointerDeviceType)
-                && SeparatorNear(e.GetPosition(this).X) is not null
-            )
-        )
+        if (!_dragged && TappedSeparator(e.PointerDeviceType, e.GetPosition(this)) is null)
         {
-            return;
-        }
-
-        if (ActivateSortFrom(e.OriginalSource as DependencyObject))
-        {
-            e.Handled = true;
+            e.Handled |= ActivateSortFrom(e.OriginalSource as DependencyObject);
         }
     }
 
+    /// <summary>
+    /// The second of two quick clicks. The platform raises this instead of a second
+    /// <c>Tapped</c>, so on a header it is one more click, and each click reverses the sort.
+    /// </summary>
     protected override void OnDoubleTapped(DoubleTappedRoutedEventArgs e)
     {
         base.OnDoubleTapped(e);
 
-        if (
-            !Table.IsMouseOrPen(e.PointerDeviceType)
-            || SeparatorNear(e.GetPosition(this).X) is not EffectiveColumn column
-        )
+        if (TappedSeparator(e.PointerDeviceType, e.GetPosition(this)) is not EffectiveColumn column)
         {
+            e.Handled |= ActivateSortFrom(e.OriginalSource as DependencyObject);
             return;
         }
 
@@ -413,13 +390,17 @@ public sealed partial class Strip : Control
         e.Handled = true;
     }
 
+    /// <summary>The separator a mouse or pen tapped. Touch has none, so its tap is the header's.</summary>
+    private EffectiveColumn? TappedSeparator(PointerDeviceType device, Point position) =>
+        Table.IsMouseOrPen(device) ? SeparatorNear(position.X) : null;
+
     private void Begin(HeaderGesture gesture, EffectiveColumn column, uint pointerId, double x)
     {
         _gesture = gesture;
         _column = column;
         _pointerId = pointerId;
         _originX = x;
-        WatchForEscape();
+        _keys = new GestureKeys(this, OnGestureKey);
     }
 
     /// <summary>
@@ -441,29 +422,16 @@ public sealed partial class Strip : Control
         _cell = null;
         HideInsertionMarker();
         HideResizeGuide();
-        _escapeRoot?.RemoveHandler(KeyDownEvent, _cancelOnEscape);
-        _escapeRoot = null;
+        _keys?.Stop();
+        _keys = null;
     }
 
-    /// <summary>
-    /// Capturing the pointer does not move keyboard focus, so Escape arrives at whatever was
-    /// focused before the gesture. The handler sits on the window's content until it ends.
-    /// </summary>
-    private void WatchForEscape()
+    private void OnGestureKey(VirtualKey key)
     {
-        _escapeRoot = XamlRoot?.Content as UIElement;
-        _escapeRoot?.AddHandler(KeyDownEvent, _cancelOnEscape, handledEventsToo: true);
-    }
-
-    private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (_gesture == HeaderGesture.None || e.Key != VirtualKey.Escape)
+        if (key == VirtualKey.Escape)
         {
-            return;
+            CancelGesture();
         }
-
-        CancelGesture();
-        e.Handled = true;
     }
 
     // ------------------------------------------------------------------ resize separator
@@ -588,8 +556,6 @@ public sealed partial class Strip : Control
 
     private bool BeginColumnDrag(Pointer pointer)
     {
-        if (_column?.IsHierarchy == true)
-            return false;
         // Without the capture the drop would be lost as soon as the pointer left the strip.
         if (!CapturePointer(pointer))
         {
@@ -641,7 +607,7 @@ public sealed partial class Strip : Control
         {
             if (x < visible[i].Offset + (visible[i].Width / 2))
             {
-                return _owner.Hierarchy is null ? i : Math.Max(1, i);
+                return Math.Max(_owner.EffectiveLayout.FirstBoundary, i);
             }
         }
 
@@ -689,9 +655,8 @@ public sealed partial class Strip : Control
 
     /// <summary>
     /// Section 12's menu, over the header the request came from, or over unused header space when
-    /// there is no active column. The invoking header takes focus first: a flyout returns focus to
-    /// whatever held it when the flyout opened, which is section 12's restore without a second focus
-    /// path.
+    /// there is no active column. The invoking header takes focus, and has it again when the menu
+    /// closes.
     /// </summary>
     private bool ShowMenu(Cell? cell, Point? position)
     {
@@ -707,25 +672,19 @@ public sealed partial class Strip : Control
         FocusState state = position is null ? FocusState.Keyboard : FocusState.Pointer;
         cell?.Focus(state);
 
-        MenuFlyout menu = Menu.Create(_owner, ColumnOf(cell));
+        EffectiveColumn? column = ColumnOf(cell);
+        MenuFlyout menu = Menu.Create(_owner, column);
 
-        // A flyout returns focus to the element it was shown from when it closes, and the state it
-        // returns is not the state the header was focused with: a menu opened by right-click and
-        // dismissed by invoking a command left a keyboard focus ring around the header, which is
-        // the ring the owner saw around Size after Fit columns. Focusing again with the
-        // state the request actually arrived in is what takes it off.
-        if (cell is not null)
+        // The platform's own return of focus loses the state, which leaves a focus ring after a
+        // right-click, and it finds no header to return to when the menu hid the column.
+        if (column is not null)
         {
-            menu.Closed += (_, _) => cell.Focus(state);
+            menu.Closed += (_, _) => _owner.FocusHeader(column, state);
         }
 
-        // Shown from the strip and never from the header cell, although the cell is what the menu
-        // is about. The menu's first command hides that column, and hiding a column takes its cell
-        // out of the panel. A flyout does not outlive the element it was shown from, so the menu
-        // refused the close its own invocation asked for and was then closed anyway, by the
-        // platform, when the cell unloaded. The strip is present in every column state, so an
-        // anchor on the strip is too. A keyboard request carries no point, so the invoking header's
-        // own bottom-left stands in for one.
+        // Shown from the strip, not from the header cell: a flyout closes when the element it was
+        // shown from unloads, and the menu stays open while it hides the column it is about. A
+        // keyboard request carries no point, so the header's bottom-left stands in for one.
         menu.ShowAt(this, new FlyoutShowOptions { Position = position ?? CornerOf(cell) });
 
         return true;
@@ -744,19 +703,7 @@ public sealed partial class Strip : Control
     private bool ActivateSortFrom(DependencyObject? source)
     {
         Cell? cell = FindCell(source, out bool passive);
-        if (
-            _owner is null
-            || cell is null
-            || !passive
-            || ColumnOf(cell) is not EffectiveColumn column
-            || !column.Column.CanSort
-        )
-        {
-            return false;
-        }
-
-        cell.ActivateSort();
-        return true;
+        return passive && cell?.ActivateSort() == true;
     }
 
     /// <summary>The effective column this header cell shows, or null when it shows none.</summary>
@@ -764,9 +711,9 @@ public sealed partial class Strip : Control
         cell?.Column is Column declared ? _owner?.EffectiveLayout.Find(declared) : null;
 
     /// <summary>
-    /// The header cell this element sits in, and whether the path to it crossed a control the host
-    /// put in a header template. Section 11 starts a drag from the passive surface only; focus
-    /// tracking wants the cell either way.
+    /// The header cell this element sits in. The surface is passive unless the path to the cell
+    /// crosses a control the host put in a header template: that control owns its clicks, drags and
+    /// keys, but the header's menu opens over it as well.
     /// </summary>
     private static Cell? FindCell(DependencyObject? node, out bool passive)
     {

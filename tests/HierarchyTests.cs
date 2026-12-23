@@ -43,7 +43,7 @@ public class HierarchyTests
             PlainNode before = new("a"),
                 folder = new("m") { IsExpanded = false, HasUnrealizedChildren = true },
                 after = new("z");
-            PlainNode drive = new("drive") { Children = [before, folder, after] };
+            PlainNode drive = new("drive") { Children = new[] { before, folder, after } };
             Column name = TestData.Column("name");
             Table table = TestData.Table(name);
             table
@@ -69,7 +69,7 @@ public class HierarchyTests
             await table.ViewReady;
             Assert.IsTrue(folder.IsExpanded);
 
-            folder.Children = [.. Enumerable.Range(0, count).Select(i => new PlainNode($"m\\{i:D5}"))];
+            folder.Children = Enumerable.Range(0, count).Select(i => new PlainNode($"m\\{i:D5}")).ToArray();
             folder.HasUnrealizedChildren = false;
             table.RefreshView(new object[] { folder });
             await table.ViewReady;
@@ -104,7 +104,7 @@ public class HierarchyTests
             await TableHarness.LoadAsync(table);
             CollectionAssert.AreEqual(new[] { "folder", "leaf" }, Names(table));
 
-            folder.Children = [new PlainNode("child")];
+            folder.Children = new[] { new PlainNode("child") };
             table.RefreshView(new object[] { folder });
             await table.ViewReady;
             CollectionAssert.AreEqual(new[] { "folder", "child", "leaf" }, Names(table));

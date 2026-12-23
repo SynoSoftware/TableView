@@ -332,6 +332,27 @@ public class ColumnMenuTests
             );
         });
 
+    /// <summary>
+    /// The menu hides the column it was opened on, so the header that had focus is gone when it
+    /// closes. Left to the platform, focus then goes to the first control of the page.
+    /// </summary>
+    [TestMethod]
+    public Task HidingTheMenusOwnColumnLeavesFocusOnTheHeaderInItsPlace() =>
+        TestHost.RunAsync(async () =>
+        {
+            Table table = await LoadAsync("a", "b", "c");
+            await OpenMenuAsync(table, visibleIndex: 1);
+            await InvokeAsync(table, Hide("B"));
+            await InvokeAsync(table, FitVisible);
+
+            Assert.AreEqual(0, OpenPopups(table).Count, "fitting the columns closes the menu");
+            CollectionAssert.AreEqual(new[] { "a", "c" }, VisibleIds(table));
+            Assert.AreSame(
+                HeaderCell(Strip(table), 1),
+                FocusManager.GetFocusedElement(table.XamlRoot)
+            );
+        });
+
     // ------------------------------------------------------------------ helpers
 
     private static Task<Table> LoadAsync(params string[] ids) =>

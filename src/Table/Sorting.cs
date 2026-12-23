@@ -69,19 +69,12 @@ public sealed partial class Table
     /// waits, with every later one, for the settle at the end of the interval, where arrivals,
     /// leavers and moves land in one update. This lives in the table rather than in the
     /// host because the table knows which changes may wait: the person's own, a different list,
-    /// and the row under the pointer, which keeps its place at the settle. Measured on the original
-    /// host's 2,002-row list, per host publish, because with settling off every publish reorders
-    /// and the two units are then the same one: sorted by a value the updates never touch, no
-    /// reorder at all across sixteen real publishes; sorted by speed, which they always touch,
-    /// every publish reordered the whole view, for news that amounted to one row finishing. That
-    /// count came from the original host's own publish stream, and the harness that produced it
-    /// has been deleted, so specification 9 records the figure and nothing here reproduces it;
-    /// what survives is the claim, one reorder per interval rather than one per publish. A table
-    /// that reshuffles a whole screen because a single row completed cannot be clicked on, which
-    /// is why this exists, rather than the cost.
+    /// and the row under the pointer, which keeps its place at the settle. So the rows reorder at
+    /// most once per interval instead of at every update: a table that reshuffles a whole screen
+    /// because a single row completed cannot be clicked on.
     /// <para>
-    /// Live. Shortening it takes effect on the next update; the sorted order is taken immediately
-    /// when it is set to <see cref="TimeSpan.Zero"/>. Negative values are treated as zero.
+    /// Live. Changes that already wait then wait no longer than the new interval, and
+    /// <see cref="TimeSpan.Zero"/> applies them at once. Negative values are treated as zero.
     /// </para>
     /// </remarks>
     public TimeSpan SortInterval
@@ -96,14 +89,11 @@ public sealed partial class Table
             }
 
             _sortInterval = value;
-            if (_preparingView)
-                Supersede();
-
-            // Turning settling off is a request to see the sorted order, not a request to see it
-            // whenever the source next moves.
-            if (value == TimeSpan.Zero && _schemaCaptured && SortsLocally)
+            if (Reorders)
             {
-                _orderSettledAt = null;
+                // The timer runs for the old interval. The update starts it again for what is left
+                // of the new one, or settles.
+                _settleDue?.Stop();
                 RebuildView();
             }
         }
@@ -223,24 +213,12 @@ public sealed partial class Table
 
     /// <summary>
     /// Section 9 on header activation: an unsorted column becomes ascending, and the sorted column
-    /// reverses. Only the header menu's Clear sort returns to natural order. A non-sortable header
-    /// has no action.
+    /// reverses. Only the header menu's Clear sort returns to natural order.
     /// </summary>
-    internal void ActivateSort(Column column) => ActivateSort(RequireSortable(column));
-
-    internal void ActivateSort(EffectiveColumn column)
-    {
-        if (!column.Column.CanSort)
-        {
-            return;
-        }
-
-        // Through the property, so the header and a host request apply a sort by one path.
-        Sort =
-            ReferenceEquals(_sortColumn, column) && _sortDirection == SortDirection.Ascending
-                ? new Sort(column.Column, SortDirection.Descending)
-                : new Sort(column.Column);
-    }
+    internal void ActivateSort(Column column) =>
+        Sort = SortDirectionOf(column) == SortDirection.Ascending
+            ? new Sort(column, SortDirection.Descending)
+            : new Sort(column);
 
     /// <summary>
     /// Section 5: the captured baseline carries no sort criterion, so <see cref="ResetLayout"/>
@@ -259,7 +237,6 @@ public sealed partial class Table
         _orderSettledAt = null;
         return true;
     }
-
 
     /// <summary>
     /// A settle changed the rows. The interval starts when the frame that shows the change
@@ -315,8 +292,7 @@ public sealed partial class Table
             // Stopping the timer does not recall a tick the queue has already picked up, and
             // closing a window does not always unload its content first. Either way a tick can
             // arrive after the template parts' XAML core has gone, and reading anything off them
-            // then fails: the owner saw it as a COMException out of get_SelectionMode on exit.
-            // There is nothing to settle for a table that is no longer in a tree.
+            // then throws a COMException.
             _settleDue.Tick += (_, _) =>
             {
                 if (_detached)

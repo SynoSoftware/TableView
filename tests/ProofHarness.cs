@@ -63,13 +63,6 @@ internal static class Proof
     internal static void SetField(object target, string name, object? value) =>
         FindField(target.GetType(), name).SetValue(target, value);
 
-    /// <summary>
-    /// The named member of the enum a field holds. The field supplies the type, so a test never
-    /// names an internal enum, and renaming or moving that enum cannot break the lookup.
-    /// </summary>
-    internal static object Parse(object target, string field, string member) =>
-        Enum.Parse(FindField(target.GetType(), field).FieldType, member);
-
     private static MethodInfo? Find(Type type, string name)
     {
         for (Type? t = type; t is not null; t = t.BaseType)

@@ -154,12 +154,22 @@ internal static class TableHarness
     internal static string[] Order(Table table) =>
         EffectiveColumns(table).Select(c => (string)Read(c, "Id")!).ToArray();
 
-    /// <summary>Effective width of one column by id, whether it is visible or not.</summary>
-    internal static void SetWidth(Table table, string id, double width) =>
-        typeof(Table)
-            .GetMethod("SetColumnWidth", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(table, new[] { EffectiveColumn(table, id), (object)width, true });
+    /// <summary>Give one column a width without the resize that would stop automatic fill.</summary>
+    internal static void SetWidth(Table table, string id, double width)
+    {
+        if (!(bool)Proof.Call(EffectiveColumn(table, id), "SetWidth", width)!)
+        {
+            return;
+        }
 
+        object widths = Enum.Parse(
+            typeof(Table).Assembly.GetType("Syno.TableView.LayoutInvalidationReason")!,
+            "Widths"
+        );
+        Proof.Call(EffectiveLayout(table), "Publish", widths);
+    }
+
+    /// <summary>Effective width of one column by id, whether it is visible or not.</summary>
     internal static double EffectiveWidth(Table table, string id) =>
         (double)Read(EffectiveColumn(table, id), "Width")!;
 

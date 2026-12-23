@@ -160,6 +160,7 @@ public sealed partial class CellsPanel : Panel
         }
 
         IReadOnlyList<VisibleColumn> visible = _layout.VisibleColumns;
+        object? row = _isHeader ? null : Body.Placement.RowOf(DataContext);
 
         for (int i = _cells.Count - 1; i >= 0; i--)
         {
@@ -185,7 +186,7 @@ public sealed partial class CellsPanel : Panel
 
             if (at < 0)
             {
-                UIElement cell = CreateChild(column.Column);
+                UIElement cell = CreateChild(_owner!, column.Column);
                 _cells.Insert(i, (column, cell));
                 Children.Insert(i, cell);
             }
@@ -200,7 +201,7 @@ public sealed partial class CellsPanel : Panel
                 Children.Move((uint)at, (uint)i);
             }
 
-            RefreshChild(_cells[i].Cell);
+            RefreshChild(_cells[i].Cell, row);
         }
     }
 
@@ -230,27 +231,21 @@ public sealed partial class CellsPanel : Panel
     }
 
     /// <summary>
-    /// The header cell and the row cell, built four lines apart and reading one inset, because a
-    /// column's header and its cells must line up or the table looks broken. Supplied separately
-    /// they drift: both hosts wrote the same two values by hand, in sixteen places, and deleting
-    /// the control's own default once left it rendering misaligned until a host wrote a style.
+    /// The header cell and the row cell, which read one inset and one alignment, because a
+    /// column's header and its cells must line up or the table looks broken.
     /// </summary>
-    private UIElement CreateChild(Column column)
+    private UIElement CreateChild(Table owner, Column column)
     {
-        Thickness padding = _owner?.CellPadding ?? default;
-
         if (_isHeader)
         {
-            Header.Cell cell = new()
+            return new Header.Cell(owner, column)
             {
-                Padding = padding,
+                Padding = owner.CellPadding,
                 HorizontalContentAlignment =
                     column.CellAlignment == HorizontalAlignment.Stretch
                         ? HorizontalAlignment.Left
                         : column.CellAlignment,
             };
-            cell.SetColumn(column);
-            return cell;
         }
 
         ContentPresenter presenter = new()
@@ -258,12 +253,11 @@ public sealed partial class CellsPanel : Panel
             ContentTemplate = column.CellTemplate,
             HorizontalContentAlignment = column.CellAlignment,
             VerticalContentAlignment = VerticalAlignment.Stretch,
-            Padding = padding,
-            Content = Body.Placement.RowOf(DataContext),
+            Padding = owner.CellPadding,
         };
         _unwatched[presenter] = column;
-        return _owner?.IsHierarchyColumn(column) == true
-            ? new Body.HierarchyCell(_owner, presenter)
+        return owner.IsHierarchyColumn(column)
+            ? new Body.HierarchyCell(owner, presenter)
             : presenter;
     }
 
@@ -343,7 +337,7 @@ public sealed partial class CellsPanel : Panel
         {
             foreach (var (_, cell) in _cells)
             {
-                if (cell is Header.Cell { Column: Column column, CutsLabel: true } && fills(column))
+                if (cell is Header.Cell { CutsLabel: true } header && fills(header.Column))
                 {
                     return true;
                 }
@@ -364,23 +358,18 @@ public sealed partial class CellsPanel : Panel
     }
 
     /// <summary>
-    /// What can change about a cell that already exists: a header's sort glyph, and the row item of
-    /// a cell that was created before its panel had one.
+    /// Give a cell what can change after it was created: a header its sort glyph, a row cell its
+    /// row.
     /// </summary>
-    private void RefreshChild(UIElement child)
+    private static void RefreshChild(UIElement child, object? row)
     {
         if (child is Header.Cell cell)
         {
-            if (cell.Column is Column column)
-            {
-                cell.RefreshText(_owner?.Strings ?? Strings.English);
-                cell.SetSort(_owner?.SortDirectionOf(column));
-            }
-
+            cell.Refresh();
             return;
         }
 
-        ShowItem(child, Body.Placement.RowOf(DataContext));
+        ShowItem(child, row);
     }
 
     /// <summary>
@@ -390,10 +379,8 @@ public sealed partial class CellsPanel : Panel
     /// change that reached the layout.
     /// </summary>
     /// <remarks>
-    /// Laying out only what the two have in common is what this replaces, and it would draw the
-    /// first n declared columns under the first n visible columns' geometry: a table that renders
-    /// plausibly, lines up with its header, and shows the wrong columns. Nothing constructs that
-    /// state today; it stops here so that whatever introduces it says so at once.
+    /// Laying out only what the two have in common would draw a table that looks right and shows
+    /// the wrong columns.
     /// </remarks>
     private void RequireOneCellPerColumn(int visible)
     {
@@ -408,17 +395,10 @@ public sealed partial class CellsPanel : Panel
 
     protected override Size MeasureOverride(Size availableSize)
     {
-        // A panel is measured before it is loaded, and a recycled row is unloaded and measured
-        // again before its Loaded runs. Unloading drops the layout, so without this the panel
-        // measures zero height and the row draws nothing while the list still holds every item and
-        // still shows a scroll thumb — a table that has gone blank with a full scroll bar beside
-        // it. Measure is the first moment the layout is actually needed, so it is where a panel
-        // that has lost it takes it back.
-        // Claim, not Attach: this is inside the panel's own measure, and Attach ends by
-        // invalidating it. Marking a panel dirty from within its own MeasureOverride makes the
-        // layout manager run the whole override a second time in the same tick, and this branch is
-        // the recycle path — so every row realized on every scroll was measured twice. Adding the
-        // children here is not the problem; the pass measures them. Only the invalidation is.
+        // Unloading drops the layout, and a recycled row is measured again before its Loaded runs,
+        // so the panel takes the layout back here; without it the row would draw nothing. Claim,
+        // not Attach, because invalidating the panel inside its own measure would measure every
+        // recycled row twice.
         if (_layout is null && _owner is not null)
         {
             Claim(_owner);

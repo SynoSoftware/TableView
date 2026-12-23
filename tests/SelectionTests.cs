@@ -529,6 +529,24 @@ public class SelectionTests
             );
         });
 
+    /// <summary>
+    /// The next list the person chose can hold the same rows in another order, as two torrents'
+    /// trackers do. The table keeps its order for an update with the same rows, and that must not
+    /// hold for a chosen list.
+    /// </summary>
+    [TestMethod]
+    public Task AChosenListWithTheSameRowsTakesItsOwnOrder() =>
+        TestHost.RunAsync(async () =>
+        {
+            SelectionHarness h = await SelectionHarness.LoadAsync(3);
+
+            h.Table.Withdraw();
+            h.Table.ItemsSource = new[] { h[2], h[0], h[1] };
+            await h.Table.ViewReady;
+
+            CollectionAssert.AreEqual(new[] { "k2", "k0", "k1" }, ViewKeys(h));
+        });
+
     [TestMethod]
     public Task RevealingAWaitingArrivalMakesItSelectableUnderThePointer() =>
         TestHost.RunAsync(async () =>

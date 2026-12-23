@@ -12,7 +12,7 @@ internal sealed class Projection
 {
     internal sealed record Rows
     {
-        internal required IReadOnlyList<object> Source { get; init; }
+        internal required object[] Source { get; init; }
         internal required ItemIdentity Identity { get; init; }
         internal Type? RowType { get; init; }
     }
@@ -78,7 +78,8 @@ internal sealed class Projection
         internal required HashSet<object> Held { get; init; }
         internal required IReadOnlyDictionary<object, (bool Present, long Named)> Released { get; init; }
         internal required Changes Changes { get; init; }
-        internal bool Settles { get; init; }
+
+        /// <summary>How long the order still waits for its settle, or null when this update is one.</summary>
         internal TimeSpan? SettleAfter { get; init; }
     }
 
@@ -91,7 +92,6 @@ internal sealed class Projection
     private readonly Dictionary<object, (bool Present, long Named)> _released;
     private HashSet<object> _held;
     private IReadOnlyList<object> _source = [];
-    private long? _orderSettledAt;
     private TimeSpan? _settleAfter;
     private CancellationToken _cancellation;
 
@@ -103,15 +103,7 @@ internal sealed class Projection
         _compare = Compare;
         _released = new(input.Holding.Released, _identity);
         _held = input.Holding.Held;
-        _orderSettledAt = input.Ordering.SettledAt;
     }
-
-    private TimeSpan _sortInterval => _input.Ordering.Interval;
-    private bool _settleShowing => _input.Ordering.Showing;
-    private bool IsPointed => _input.Holding.Pointed;
-    private object? _pointedRow => _input.Holding.PointedRow;
-    private object? _menuRow => _input.Holding.MenuRow;
-    private TimeSpan ReleaseLifetime => _input.Holding.Lifetime;
 
     /// <param name="cancellation">
     /// Cancelled by a newer request, which makes this result obsolete. A cancelled preparation
@@ -131,7 +123,7 @@ internal sealed class Projection
         else
             _slots.Name(_input.Refresh.Rows);
         AddReleases();
-        (bool arranged, IReadOnlySet<int> pinned, bool settles) = _input.Ordering.Changed
+        (bool arranged, IReadOnlySet<int> pinned) = _input.Ordering.Changed || _input.Holding.Caused
             ? ChangedOrder()
             : ViewOrder();
         cancellation.ThrowIfCancellationRequested();
@@ -148,7 +140,6 @@ internal sealed class Projection
             Held = _held,
             Released = _released,
             Changes = changes,
-            Settles = settles,
             SettleAfter = _settleAfter,
         };
     }
@@ -174,12 +165,16 @@ internal sealed class Projection
 
     private bool InSource(object row) => _slots.SlotOf(row) is var slot && slot >= 0 && _slots.InSource(slot);
 
-    private (bool Arranged, IReadOnlySet<int> Pinned, bool Settles) ChangedOrder()
+    /// <summary>
+    /// The person's own sort or list, applied whole: every row takes its place now, and none is
+    /// held, waits or keeps its index.
+    /// </summary>
+    private (bool Arranged, IReadOnlySet<int> Pinned) ChangedOrder()
     {
-        var (_, held, released) = Hold(sortChanged: true);
-        Arrange(Sorted(staying: false, full: true));
-        AcceptHold(held, released);
-        return (true, NoPins, true);
+        List<object> released = Fulfilled();
+        Arrange(Sorted(staying: false));
+        AcceptHold([], released);
+        return (true, NoPins);
     }
 
     /// <summary>The slots' order buffer holds <paramref name="count"/> rows to show; make them the prepared order.</summary>
@@ -197,7 +192,7 @@ internal sealed class Projection
     /// place are sorted on their own and each is placed into the view's order by binary search,
     /// which compares about <c>C log N</c> times for C such rows instead of <c>N log N</c>.
     /// </remarks>
-    private int Sorted(bool staying, bool full)
+    private int Sorted(bool staying)
     {
         ReadOnlySpan<int> source = _slots.Source;
         int[] order = _slots.OrderBuffer(source.Length);
@@ -211,7 +206,7 @@ internal sealed class Projection
             }
             return count;
         }
-        if (!full && !_slots.Unsorted && _slots.Shown.Count > 0)
+        if (!_slots.Unsorted && _slots.Shown.Count > 0)
             return Merge(staying, order);
         foreach (int slot in source)
         {
@@ -304,16 +299,9 @@ internal sealed class Projection
     /// </summary>
     /// <remarks>
     /// A sort over a value the source keeps changing would otherwise re-order the whole table every
-    /// time the source publishes. Measured on the original host, per publish, because with settling
-    /// off every publish reorders and the two units are then the same one: sorted by name, which no
-    /// update touches, sixteen real publishes drew no reorder at all; sorted by speed, which every
-    /// update touches, every publish reordered the view, for an update that reported one row
-    /// finishing. The cost is the smaller half of it. That count came from the same deleted
-    /// original-host harness specification 9 records, so the sixteen cannot be reproduced here
-    /// either; what survives is the claim it was taken for.
-    /// A table that reshuffles a whole screen because one row completed cannot be clicked on: the
-    /// row being reached for moves out from under the pointer. The owner chose a cadence for that
-    /// reason, not for the milliseconds.
+    /// time the source publishes. A table that reshuffles a whole screen because one row completed
+    /// cannot be clicked on: the row being reached for moves out from under the pointer. The owner
+    /// chose a cadence for that reason, not for the milliseconds.
     /// <para>
     /// Membership waits with position. WinUI's list animates no add or remove that comes within one
     /// second of its previous change (<c>fastmutationThreshold</c> in its
@@ -331,17 +319,19 @@ internal sealed class Projection
     /// </para>
     /// </remarks>
     /// <returns>
-    /// Whether the slots hold a new order; the rows that keep their index, whose containers the
-    /// reconcile keeps; and whether this update is a settle.
+    /// Whether the slots hold a new order, and the rows that keep their index, whose containers the
+    /// reconcile keeps.
     /// </returns>
-    private (bool Arranged, IReadOnlySet<int> Pinned, bool Settles) ViewOrder()
+    private (bool Arranged, IReadOnlySet<int> Pinned) ViewOrder()
     {
-        TimeSpan? wait = SettleWait(_sortInterval, _orderSettledAt, _slots.Shown.Count == 0, _settleShowing);
+        Ordering ordering = _input.Ordering;
+        TimeSpan? wait = SettleWait(
+            ordering.Interval, ordering.SettledAt, _slots.Shown.Count == 0, ordering.Showing);
         bool settles = wait is null;
         if (!settles && _input.Holding.Releases.Count == 0 && _slots.Shows(_source))
         {
             _settleAfter = wait;
-            return (false, NoPins, false);
+            return (false, NoPins);
         }
         var (staying, held, released) = Hold(waits: !settles);
 
@@ -354,12 +344,12 @@ internal sealed class Projection
         bool keeps = !settles && Kept(staying);
         IReadOnlySet<int> pinned = NoPins;
         if (!keeps)
-            Arrange(Pin(Sorted(staying, full: false), staying, held, out pinned));
+            Arrange(Pin(Sorted(staying), staying, held, out pinned));
         // A failed comparison must not consume a release or change held-row interactivity.
         AcceptHold(held, released);
         if (keeps)
             _settleAfter = wait;
-        return (!keeps, pinned, !keeps);
+        return (!keeps, pinned);
     }
 
     /// <summary>
@@ -393,12 +383,9 @@ internal sealed class Projection
     /// away. While the rows are pointed at, and inside the settling interval, the hold has already
     /// deferred every membership change, so the rows are always the same.
     /// <para>
-    /// This is also what keeps the cost bounded. An earlier version placed each arrival into the
-    /// held order by scanning it, which is fine for a row or two and is not fine for a filter
-    /// change: widening the original host's filter to every row brings about 900 rows back at
-    /// once, and scanning for each of them is roughly 1.4 million comparer calls on an order that
-    /// is not sorted anyway, so their positions would have been close to arbitrary. Leaving
-    /// membership to the hold removes the merge, the cost and the arbitrary placement together.
+    /// This also keeps the cost bounded. A held order is not sorted, so placing arrivals into it
+    /// would scan it for each one and still give close to arbitrary positions, and a wider filter
+    /// can bring back most rows at once.
     /// </para>
     /// </remarks>
     private bool Kept(bool staying)
@@ -422,33 +409,13 @@ internal sealed class Projection
     /// </summary>
     /// <remarks>
     /// An empty view takes its rows at once: nothing is on screen to be moved. So does a source
-    /// that carries a change named by <see cref="Release"/>, the source a host set after
-    /// withdrawing one (<see cref="Holding.Caused"/>), and, with the pointer away, a source
+    /// that carries a change named by <see cref="Release"/>, and, with the pointer away, a source
     /// that shares no row with the view: a different list, or an emptied one, does not wait.
     /// </remarks>
-    private (bool Staying, List<int> Held, List<object> Released) Hold(bool sortChanged = false, bool waits = false)
+    private (bool Staying, List<int> Held, List<object> Released) Hold(bool waits)
     {
-        bool holds = !sortChanged && !_input.Holding.Caused
-            && _slots.Shown.Count > 0 && (IsPointed || waits);
-
-        // An entry whose change did not come within its lifetime ends here, so it cannot let a
-        // later background change through the hold.
-        foreach (object row in _released
-            .Where(entry => Stopwatch.GetElapsedTime(entry.Value.Named) > ReleaseLifetime)
-            .Select(entry => entry.Key).ToList())
-        {
-            _released.Remove(row);
-        }
-
-        if (!holds && _released.Count == 0)
-        {
-            return (false, [], []);
-        }
-
-        List<object> released = _released
-            .Where(entry => InSource(entry.Key) == entry.Value.Present)
-            .Select(entry => entry.Key)
-            .ToList();
+        bool holds = _slots.Shown.Count > 0 && (_input.Holding.Pointed || waits);
+        List<object> released = Fulfilled();
         if (released.Count > 0 || !holds)
         {
             return (false, [], released);
@@ -464,12 +431,35 @@ internal sealed class Projection
                 held.Add(slot);
         }
 
-        if (staying == 0 && !IsPointed)
+        if (staying == 0 && !_input.Holding.Pointed)
         {
             return (false, [], released);
         }
 
         return (true, held, released);
+    }
+
+    /// <summary>The rows <see cref="Release"/> named whose change this source carries.</summary>
+    private List<object> Fulfilled()
+    {
+        if (_released.Count == 0)
+        {
+            return [];
+        }
+
+        // An entry whose change did not come within its lifetime ends here, so it cannot let a
+        // later background change through the hold.
+        foreach (object row in _released
+            .Where(entry => Stopwatch.GetElapsedTime(entry.Value.Named) > _input.Holding.Lifetime)
+            .Select(entry => entry.Key).ToList())
+        {
+            _released.Remove(row);
+        }
+
+        return _released
+            .Where(entry => InSource(entry.Key) == entry.Value.Present)
+            .Select(entry => entry.Key)
+            .ToList();
     }
 
     private void AcceptHold(List<int> held, List<object> released)
@@ -495,8 +485,8 @@ internal sealed class Projection
     {
         pinned = NoPins;
         bool reorders = _input.Ordering.Reorders;
-        int menu = reorders ? _slots.SlotOf(_menuRow) : -1;
-        int pointed = reorders ? _slots.SlotOf(_pointedRow) : -1;
+        int menu = reorders ? _slots.SlotOf(_input.Holding.MenuRow) : -1;
+        int pointed = reorders ? _slots.SlotOf(_input.Holding.PointedRow) : -1;
         if (held.Count == 0 && menu < 0 && pointed < 0)
         {
             return count;

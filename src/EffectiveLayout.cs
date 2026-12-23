@@ -33,8 +33,46 @@ internal sealed class EffectiveColumn
 
     internal bool IsVisible => IsHierarchy || (VisibilityOverride ?? IsBaselineVisible);
 
+    /// <summary>Section 12: a fit is offered for a visible column the host allows to be resized.</summary>
+    internal bool CanFit => IsVisible && Column.CanResize;
+
+    /// <summary>The width of the last fit, before a fill scaled it. Null until a fit, or once the fits are forgotten.</summary>
+    internal double? FittedWidth { get; set; }
+
+    /// <summary>The last fit found no content in any row.</summary>
+    internal bool IsEmpty { get; set; }
+
+    /// <summary>
+    /// The least a fill gives this column, asked while it still has its fitted width: a protected
+    /// column keeps that width. A column with content keeps the default width, or its fit when
+    /// narrower: when every other column is protected it takes the whole shortfall, and a name cut
+    /// to its first letter no longer tells the rows apart. The columns that then do not fit run
+    /// past the edge.
+    /// </summary>
+    internal double FillMinimum =>
+        !Column.CanShrink ? Width
+        : IsEmpty ? Column.MinWidth
+        : Clamp(Math.Min(Width, Column.DefaultWidth));
+
+    /// <summary>The most a fill gives this column, asked while it still has its fitted width.</summary>
+    internal double FillMaximum => Column.CanGrow ? double.PositiveInfinity : Width;
+
     /// <summary>This width raised to the column's minimum, the only bound a width has.</summary>
     internal double Clamp(double width) => Math.Max(width, Column.MinWidth);
+
+    /// <summary>Set the clamped width. The caller publishes the layout.</summary>
+    /// <returns>False when that is already the effective width.</returns>
+    internal bool SetWidth(double width)
+    {
+        double clamped = Clamp(width);
+        if (clamped == Width)
+        {
+            return false;
+        }
+
+        WidthOverride = clamped;
+        return true;
+    }
 }
 
 /// <summary>A visible column with its derived geometry.</summary>
@@ -75,20 +113,6 @@ internal sealed class EffectiveLayout
     /// <summary>Sum of visible effective widths.</summary>
     internal double TotalWidth => _totalWidth;
 
-    /// <summary>The effective column with this ID, or null when no column declares it.</summary>
-    internal EffectiveColumn? Find(string id)
-    {
-        foreach (EffectiveColumn column in _order)
-        {
-            if (string.Equals(column.Id, id, StringComparison.Ordinal))
-            {
-                return column;
-            }
-        }
-
-        return null;
-    }
-
     /// <summary>
     /// The effective column for this definition, or null when the table did not declare it. By
     /// reference, so it answers for a column the host chose not to give a persistence key.
@@ -121,21 +145,30 @@ internal sealed class EffectiveLayout
     }
 
     /// <summary>
-    /// The visible column whose trailing edge lies within <paramref name="tolerance"/> of
-    /// <paramref name="x"/>, or -1 when none does.
+    /// The first visible index a move may put a column at: the hierarchy column stays first.
+    /// </summary>
+    internal int FirstBoundary => _visible.Count > 0 && _visible[0].Column.IsHierarchy ? 1 : 0;
+
+    /// <summary>
+    /// The visible column whose trailing edge is nearest to <paramref name="x"/> and within
+    /// <paramref name="tolerance"/> of it, or -1 when none is. Of two edges at one distance it is
+    /// the later one, because a column dragged to no width shares its edge with the column before
+    /// it, and only its own edge can open it again.
     /// </summary>
     internal int TrailingEdgeNear(double x, double tolerance)
     {
+        int nearest = -1;
         for (int i = 0; i < _visible.Count; i++)
         {
-            double edge = _visible[i].Offset + _visible[i].Width;
-            if (Math.Abs(x - edge) <= tolerance)
+            double distance = Math.Abs(x - (_visible[i].Offset + _visible[i].Width));
+            if (distance <= tolerance)
             {
-                return i;
+                nearest = i;
+                tolerance = distance;
             }
         }
 
-        return -1;
+        return nearest;
     }
 
     internal void SetOrder(IEnumerable<EffectiveColumn> columns)
@@ -150,21 +183,114 @@ internal sealed class EffectiveLayout
             _order.Insert(0, first);
         }
 
-        // Always the structural reason, whatever the new order turns out to look like. This call is
-        // also what re-applies each header cell's sort indicator, and both a reset and a restored
-        // layout can change the sort while leaving the visible columns exactly as they were.
         Publish(LayoutInvalidationReason.Columns);
     }
 
-    /// <summary>Recompute derived visible geometry and announce what changed about it.</summary>
-    internal void Rebuild() =>
-        Publish(
-            VisibleColumnsUnchanged()
-                ? LayoutInvalidationReason.Widths
-                : LayoutInvalidationReason.Columns
-        );
+    /// <summary>
+    /// Scale the visible resizable columns, which have their fitted widths, so the visible columns
+    /// end at <paramref name="width"/>. Spare width goes to the columns with content; a shortfall
+    /// comes from the empty columns first, and from the others only once the empty ones are at
+    /// their minimum. The caller publishes the new widths.
+    /// </summary>
+    /// <remarks>
+    /// An empty column has nothing to show in more width, and cutting its header hides less than
+    /// cutting a value. Each step takes only the missing width, so the widths follow a window
+    /// resize continuously instead of jumping when the empty columns run out of room. With no
+    /// empty column, or only empty ones, every column scales together.
+    /// </remarks>
+    internal void ScaleToWidth(double width)
+    {
+        List<EffectiveColumn> scaled = _visible
+            .Select(visible => visible.Column)
+            .Where(column => column.CanFit)
+            .ToList();
+        List<EffectiveColumn> empty = scaled.Where(column => column.IsEmpty).ToList();
+        List<EffectiveColumn> filled = scaled.Where(column => !column.IsEmpty).ToList();
 
-    private void Publish(LayoutInvalidationReason reason)
+        if (empty.Count == 0 || filled.Count == 0)
+        {
+            ScaleToWidth(scaled, width);
+            return;
+        }
+
+        double shortfall = _visible.Sum(visible => visible.Width) - width;
+        if (shortfall <= 0)
+        {
+            ScaleToWidth(filled, width);
+            return;
+        }
+
+        double slack = empty.Sum(column => column.Width - column.FillMinimum);
+        ScaleToWidth(empty, width);
+        if (shortfall > slack)
+        {
+            ScaleToWidth(filled, width);
+        }
+    }
+
+    /// <summary>
+    /// Scale these columns by one factor so the visible columns end at <paramref name="width"/>,
+    /// while every other visible column keeps its width.
+    /// </summary>
+    /// <remarks>
+    /// One factor keeps the fitted proportions, so the columns a fit found widest, which are the
+    /// most likely to hold longer values in rows not yet shown, keep the most room. A column the
+    /// factor would take below its fill minimum or above its fill maximum stays there and the
+    /// others share what is left; when even the minimums do not fit, the columns run past the edge
+    /// as section 8 allows.
+    /// </remarks>
+    private void ScaleToWidth(List<EffectiveColumn> columns, double width)
+    {
+        List<EffectiveColumn> scaled = new(columns);
+
+        // What the scaled columns share: the room less the visible columns that keep theirs.
+        double room =
+            width
+            - _visible.Sum(visible => visible.Width)
+            + scaled.Sum(column => column.Width);
+
+        while (scaled.Count > 0)
+        {
+            double share = Math.Max(room, 0);
+            double total = scaled.Sum(column => column.Width);
+            int count = scaled.Count;
+
+            // Columns whose fitted widths are all zero have no proportions to keep, so they share
+            // the room equally; one factor over their zero sum would give every one NaN.
+            double Scaled(EffectiveColumn column) =>
+                total > 0 ? column.Width * share / total : share / count;
+
+            EffectiveColumn[] held = scaled
+                .Where(column =>
+                    Scaled(column) < column.FillMinimum || Scaled(column) > column.FillMaximum
+                )
+                .ToArray();
+
+            if (held.Length == 0)
+            {
+                foreach (EffectiveColumn column in scaled)
+                {
+                    column.SetWidth(Scaled(column));
+                }
+
+                break;
+            }
+
+            foreach (EffectiveColumn column in held)
+            {
+                double bound = Math.Clamp(Scaled(column), column.FillMinimum, column.FillMaximum);
+                column.SetWidth(bound);
+                room -= bound;
+                scaled.Remove(column);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Compute the visible geometry again and announce what the caller changed. Widths skip the
+    /// check of every realized row's cells against the columns.
+    /// </summary>
+    internal void Publish(LayoutInvalidationReason reason)
     {
         _visible.Clear();
         double x = 0;
@@ -181,37 +307,5 @@ internal sealed class EffectiveLayout
 
         _totalWidth = x;
         Invalidated?.Invoke(this, reason);
-    }
-
-    /// <summary>
-    /// Whether the columns about to be published are the ones already published, in the same order.
-    /// </summary>
-    /// <remarks>
-    /// A resize moves widths inside a set that has not changed, and it does so on every pointer
-    /// move of the drag. Told only that the layout changed, every realized row panel reconciles its
-    /// cells against the visible columns before measuring — a scan per child and a content write per
-    /// cell, across every realized row — to arrive at the children it already had. Separating the
-    /// two lets a resize ask for the measure it needs and nothing else.
-    /// </remarks>
-    private bool VisibleColumnsUnchanged()
-    {
-        int published = 0;
-
-        foreach (EffectiveColumn column in _order)
-        {
-            if (!column.IsVisible)
-            {
-                continue;
-            }
-
-            if (published >= _visible.Count || !ReferenceEquals(_visible[published].Column, column))
-            {
-                return false;
-            }
-
-            published++;
-        }
-
-        return published == _visible.Count;
     }
 }

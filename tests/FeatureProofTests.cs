@@ -240,22 +240,18 @@ public class FeatureProofTests
 
             Gesture.PressEmpty(h, new Point(10, rowHeight * 4.5));
             Assert.IsTrue(
-                (bool)Proof.Call(h.Table, "CanCommitGesture")!,
+                Gesture.CanBegin(h),
                 "the threshold may commit"
             );
 
             // What CommitGesture dispatches to once the threshold is crossed. Its one other step is
             // ListView.CapturePointer, which needs a real Pointer this session cannot produce.
-            Proof.Call(h.Table, "BeginMarquee", list);
+            Gesture.Sweep(h, list);
 
-            Assert.AreEqual(
-                "Marquee",
-                Proof.Field<object>(h.Table, "_gesture").ToString(),
-                "the gesture committed"
-            );
+            object? marquee = Proof.Field<object?>(h.Table, "_marquee");
+            Assert.IsNotNull(marquee, "the gesture committed");
 
             // Sweep up across rows 1..4.
-            object marquee = Proof.Field<object>(h.Table, "_marquee");
             Proof.Call(marquee, "Track", new Point(180, rowHeight * 1.5));
 
             Proof.Note(
@@ -294,22 +290,21 @@ public class FeatureProofTests
             Assert.IsTrue(h.Table.IsMarqueeEnabled, "on by default");
 
             Gesture.PressEmpty(h, new Point(10, 10));
-            Assert.IsTrue((bool)Proof.Call(h.Table, "CanCommitGesture")!);
+            Assert.IsTrue(Gesture.CanBegin(h));
 
             h.Table.IsMarqueeEnabled = false;
-            Assert.IsFalse((bool)Proof.Call(h.Table, "CanCommitGesture")!);
+            Assert.IsFalse(Gesture.CanBegin(h));
 
             h = await SelectionHarness.LoadAsync(
                 6,
                 table => table.SelectionMode = ListViewSelectionMode.Single,
                 height: 300
             );
-            Proof.Call(h.Table, "SyncSelectionPolicy");
             Proof.Note(
                 "F09 marquee in Single mode allowed = "
-                    + (bool)Proof.Call(h.Table, "CanCommitGesture")!
+                    + Gesture.CanBegin(h)
             );
-            Assert.IsFalse((bool)Proof.Call(h.Table, "CanCommitGesture")!);
+            Assert.IsFalse(Gesture.CanBegin(h));
         });
 
     /// <summary>
@@ -342,7 +337,7 @@ public class FeatureProofTests
                 "at the threshold the press becomes the rectangle"
             );
 
-            Proof.Call(h.Table, "BeginMarquee", list);
+            Gesture.Sweep(h, list);
             object marquee = Proof.Field<object>(h.Table, "_marquee");
             Proof.Call(marquee, "Track", new Point(10, rowHeight * 4.5));
             Proof.Note("F09 sweep from a row: " + string.Join(",", h.SelectedKeys()));
@@ -521,23 +516,23 @@ public class FeatureProofTests
             h[6].Position = null;
             h.Table.Sort = new Sort(h.Table.Columns[1]);
             await h.Table.ViewReady;
-            h.Table.Selection = new([h[1], h[3], h[6]], h[3]);
+            h.Table.Selection = new(new object[] { h[1], h[3], h[6] }, h[3]);
             var original = h.Rows.ToArray();
             List<ReorderRequestedEventArgs> requests = [];
             h.Table.ReorderRequested += (_, e) => requests.Add(e);
 
             Gesture.Press(h, row: h[6], item: h[6], originY: 120);
             Assert.AreEqual("RowDrag", Proof.Call(h.Table, "GestureAtThreshold")!.ToString());
-            Proof.Call(h.Table, "BeginDrag", h[6]);
+            Gesture.Drag(h);
             CollectionAssert.AreEqual(
                 new object[] { h[1], h[3] },
-                Proof.Field<IReadOnlyList<object>>(h.Table, "_dragPacket").ToArray()
+                ((IReadOnlyList<object>)Proof.Call(h.Drag()!, "get_Packet")!).ToArray()
             );
 
             // A filtered destination remains part of the host's complete order.
             h.Table.ItemsSource = new[] { h[1], h[3], h[6] };
             await h.Table.ViewReady;
-            Proof.Call(h.Table, "CompleteDrag", h.WheelPoint(3));
+            Gesture.Drop(h, h.WheelPoint(3));
             var request = requests.Single();
             CollectionAssert.AreEqual(new object[] { h[1], h[3] }, request.Items.ToArray());
             Assert.AreSame(h[5], request.Before);
@@ -549,13 +544,13 @@ public class FeatureProofTests
         TestHost.RunAsync(async () =>
         {
             SelectionHarness h = await SelectionHarness.LoadAsync(6, t => t.CanReorder = true);
-            h.Table.Selection = new([h[0], h[1]], h[0]);
+            h.Table.Selection = new(new object[] { h[0], h[1] }, h[0]);
             List<ReorderRequestedEventArgs> requests = [];
             h.Table.ReorderRequested += (_, e) => requests.Add(e);
             Gesture.Press(h, row: h[4], item: h[4], originY: 100);
-            Proof.Call(h.Table, "BeginDrag", h[4]);
-            Proof.Call(Proof.Field<object>(h.Table, "_wheel"), "Scroll", 1200, new Point(-1, -1));
-            Proof.Call(h.Table, "CompleteDrag", h.WheelPoint(0));
+            Gesture.Drag(h);
+            Proof.Call(h.Wheel(), "Scroll", 1200, new Point(-1, -1));
+            Gesture.Drop(h, h.WheelPoint(0));
             CollectionAssert.AreEqual(new object[] { h[4] }, requests.Single().Items.ToArray());
             Assert.AreSame(h[0], requests.Single().Before);
             CollectionAssert.AreEqual(new[] { "k0", "k1" }, h.SelectedKeys());
@@ -568,20 +563,20 @@ public class FeatureProofTests
             SelectionHarness h = await SelectionHarness.LoadAsync(8, t => t.CanReorder = true);
             h[1].Position = null;
             h[2].Position = null;
-            h.Table.Selection = new([h[1]], h[1]);
+            h.Table.Selection = new(new object[] { h[1] }, h[1]);
             int requests = 0;
             h.Table.ReorderRequested += (_, _) => requests++;
             Gesture.Press(h, row: h[1], item: h[1], originY: 80);
             Assert.IsFalse((bool)Proof.Call(h.Table, "CanStartDrag", h[1])!);
             Assert.AreNotEqual("RowDrag", Proof.Call(h.Table, "GestureAtThreshold")!.ToString());
-            Assert.IsNull(Proof.Field<Body.Wheel?>(h.Table, "_wheel"));
+            Assert.IsNull(h.Drag());
             CollectionAssert.AreEqual(new[] { "k1" }, h.SelectedKeys());
 
-            h.Table.Selection = new([h[1], h[2]], h[1]);
+            h.Table.Selection = new(new object[] { h[1], h[2] }, h[1]);
             Gesture.Press(h, row: h[1], item: h[1], originY: 80);
             Assert.IsFalse((bool)Proof.Call(h.Table, "CanStartDrag", h[1])!);
             Assert.AreNotEqual("RowDrag", Proof.Call(h.Table, "GestureAtThreshold")!.ToString());
-            Assert.IsNull(Proof.Field<Body.Wheel?>(h.Table, "_wheel"));
+            Assert.IsNull(h.Drag());
             Assert.IsTrue((bool)Proof.Call(h.Table, "CanStartDrag", h[3])!);
             CollectionAssert.AreEqual(new[] { "k1", "k2" }, h.SelectedKeys());
             Assert.AreEqual(0, requests);
@@ -599,19 +594,19 @@ public class FeatureProofTests
                     t.Schema<Row>().SortKey(t.Columns[1], row => -row.Rank);
                 }
             );
-            h.Table.Selection = new([h[1], h[2]], h[1]);
+            h.Table.Selection = new(new object[] { h[1], h[2] }, h[1]);
             h.Table.SelectionChanged += (_, selection) => h.Table.Selection = selection;
             Gesture.Press(h, row: h[2], item: h[2], originY: 100);
-            Proof.Call(h.Table, "BeginDrag", h[2]);
+            Gesture.Drag(h);
             h.Table.RefreshView();
             await h.Table.ViewReady;
             h.Table.Sort = new Sort(h.Table.Columns[1]);
             await h.Table.ViewReady;
-            Assert.AreEqual("RowDrag", Proof.Field<object>(h.Table, "_gesture").ToString());
+            Assert.IsNotNull(h.Drag());
             h[5].Position = null;
             h.Table.RefreshView();
             await h.Table.ViewReady;
-            Assert.AreEqual("None", Proof.Field<object>(h.Table, "_gesture").ToString());
+            Assert.IsNull(h.Drag());
         });
 
     [TestMethod]
@@ -619,15 +614,15 @@ public class FeatureProofTests
         TestHost.RunAsync(async () =>
         {
             SelectionHarness h = await SelectionHarness.LoadAsync(6, t => t.CanReorder = true);
-            h.Table.Selection = new([h[1], h[2]], h[1]);
+            h.Table.Selection = new(new object[] { h[1], h[2] }, h[1]);
             int requests = 0;
             h.Table.ReorderRequested += (_, _) => requests++;
             Gesture.Press(h, row: h[1], item: h[1], originY: 80);
-            Proof.Call(h.Table, "BeginDrag", h[1]);
-            Proof.Call(h.Table, "CompleteDrag", h.WheelPoint(1));
+            Gesture.Drag(h);
+            Gesture.Drop(h, h.WheelPoint(1));
             Gesture.Press(h, row: h[1], item: h[1], originY: 80);
-            Proof.Call(h.Table, "BeginDrag", h[1]);
-            Proof.Call(h.Table, "CompleteDrag", new Point(-1, -1));
+            Gesture.Drag(h);
+            Gesture.Drop(h, new Point(-1, -1));
             Assert.AreEqual(0, requests);
         });
 
@@ -650,9 +645,9 @@ public class FeatureProofTests
             h.Table.CanReorder = true;
             Assert.IsTrue((bool)Proof.Call(h.Table, "CanStartDrag", h[2])!);
             Gesture.Press(h, row: h[2], item: h[2], originY: 100);
-            Proof.Call(h.Table, "BeginDrag", h[2]);
+            Gesture.Drag(h);
             h.Table.CanReorder = false;
-            Assert.AreEqual("None", Proof.Field<object>(h.Table, "_gesture").ToString());
+            Assert.IsNull(h.Drag());
         });
 
     /// <summary>A hidden column cannot leave behind an unexplained active sort.</summary>
@@ -995,21 +990,44 @@ public class FeatureProofTests
             bool shift
         )
         {
-            Proof.Call(h.Table, "SyncSelectionPolicy");
-            Proof.SetField(h.Table, "_gesture", Proof.Parse(h.Table, "_gesture", "Pressed"));
-            Proof.SetField(h.Table, "_gesturePointerId", 1u);
-            Proof.SetField(h.Table, "_gestureOrigin", origin);
-            Proof.SetField(h.Table, "_gestureItem", item);
-            Proof.SetField(h.Table, "_gestureCtrl", ctrl);
-            Proof.SetField(h.Table, "_gestureShift", shift);
+            object press = Activator.CreateInstance(
+                typeof(Table).Assembly.GetType("Syno.TableView.Press")!,
+                Proof.Field<object>(h.Table, "_selection"),
+                item,
+                ctrl,
+                shift
+            )!;
+            Proof.Call(press, "set_PointerId", 1u);
+            Proof.Call(press, "set_Origin", origin);
+            Proof.Call(
+                press,
+                "set_CouldDrag",
+                item is not null && (bool)Proof.Call(h.Table, "CanStartDrag", item)!
+            );
 
-            bool couldDrag = item is not null && (bool)Proof.Call(h.Table, "CanStartDrag", item)!;
-            Proof.SetField(h.Table, "_gestureCouldDrag", couldDrag);
-
-            // The control's own press step, over the fields set above. Never a copy of its rule: a
-            // harness that can agree with itself while disagreeing with the control is a suite that
-            // stays green through a regression.
-            Proof.Call(h.Table, "ApplyPress");
+            // The control's own press step. Never a copy of its rule: a harness that can agree with
+            // itself while disagreeing with the control is a suite that stays green through a
+            // regression.
+            Proof.Call(h.Table, "BeginPress", press);
         }
+
+        internal static bool CanBegin(SelectionHarness h) =>
+            Proof.Call(h.Table, "GestureAtThreshold")!.ToString() != "None";
+
+        internal static void Sweep(SelectionHarness h, ListView rows) =>
+            Proof.Call(h.Table, "BeginMarquee", rows, Current(h));
+
+        internal static void Drag(SelectionHarness h) =>
+            Proof.Call(
+                h.Table,
+                "BeginDrag",
+                Proof.Call(Current(h), "get_Item"),
+                Proof.Call(Current(h), "get_Origin")
+            );
+
+        internal static void Drop(SelectionHarness h, Point at) =>
+            Proof.Call(h.Table, "CompleteDrag", h.Drag(), at);
+
+        private static object Current(SelectionHarness h) => Proof.Field<object>(h.Table, "_press");
     }
 }

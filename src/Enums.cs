@@ -56,14 +56,24 @@ internal enum LayoutInvalidationReason
     Columns,
 }
 
-/// <summary>The gesture on the row surface, from press to release.</summary>
+/// <summary>How an update reaches the list; see <see cref="Body.Changes.Choose"/>.</summary>
+internal enum Arrangement
+{
+    /// <summary>Removals and insertions where they happen, which the list animates.</summary>
+    Told,
+
+    /// <summary>A sort command's order, flipped into the held containers at the same offset.</summary>
+    NewOrder,
+
+    /// <summary>A list the person chose, or one that shares no row with the shown one, flipped in and shown from its top.</summary>
+    DifferentList,
+}
+
+/// <summary>What a press on the row surface becomes once the pointer crosses the drag threshold.</summary>
 internal enum RowGesture
 {
-    /// <summary>No button is down on the row surface.</summary>
+    /// <summary>Nothing: it stays a press, and its release is a click.</summary>
     None,
-
-    /// <summary>Pressed, and no gesture has begun. Release here is a click.</summary>
-    Pressed,
 
     /// <summary>
     /// Section 14's rectangle, from a press on empty row surface or on a row the table would
@@ -86,7 +96,7 @@ internal enum HitTarget
 
     Row,
 
-    /// <summary>Row-surface space below the last row.</summary>
+    /// <summary>Row-surface space below the last row or beside the columns.</summary>
     EmptySurface,
 }
 

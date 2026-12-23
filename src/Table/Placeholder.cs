@@ -155,8 +155,7 @@ public sealed partial class Table
     /// Deliberately the least the platform can say: the ring at its own size, the two messages in
     /// the inherited foreground. No spacing, no colour and no font size is chosen here, because
     /// none of them is derivable and a host that wants more sets <see cref="LoadingContent"/>,
-    /// <see cref="EmptyContent"/>, or <see cref="NoResultsContent"/>. What this replaces is a blank
-    /// rectangle, which is what a table with no rows and nothing configured used to render.
+    /// <see cref="EmptyContent"/>, or <see cref="NoResultsContent"/>.
     /// </remarks>
     private UIElement DefaultPlaceholder(Placeholder kind)
     {
