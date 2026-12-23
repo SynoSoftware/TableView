@@ -1,0 +1,30 @@
+<ResourceDictionary
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+>
+  <!--
+    The spacing tokens of the table and of every app that uses it. WinUI ships none. A token
+    names what a space is, never where it is used, and its value is on Fluent 2's spacing ramp.
+  -->
+
+  <!-- Around a list item's fill. WinUI fixes it in ListViewItemPresenter (s_backplateMargin)
+       and offers no resource for it, so two items stand 4 apart. -->
+  <Thickness x:Key="ListItemMargin">4,2</Thickness>
+  <!-- Around a list header's fill: a list item's margin without the space above, because the
+       header stands at the list's top edge. -->
+  <Thickness x:Key="ListHeaderMargin">4,0,4,2</Thickness>
+  <!-- Between the lines of one item, such as a name and its detail. -->
+  <x:Double x:Key="LineSpacing">4</x:Double>
+  <!-- Between an icon and its text. -->
+  <x:Double x:Key="IconSpacing">8</x:Double>
+  <!-- Between buttons. -->
+  <x:Double x:Key="ButtonSpacing">8</x:Double>
+  <!-- Between a label and the control beside it. -->
+  <x:Double x:Key="LabelSpacing">12</x:Double>
+  <!-- Between content areas, such as cards or groups. -->
+  <x:Double x:Key="ContentSpacing">12</x:Double>
+  <!-- From a surface's edge to its content. -->
+  <Thickness x:Key="SurfacePadding">16</Thickness>
+  <!-- At the page's edge and between its sections. -->
+  <x:Double x:Key="PageSpacing">24</x:Double>
+</ResourceDictionary>

@@ -1113,7 +1113,12 @@ interaction states priority over decorative table chrome:
   labels and values; distinguish headers through the normal control/type
   hierarchy, not a table-specific font recipe;
 - retain platform control geometry and flyout geometry instead of defining
-  TableView corner-radius, border, elevation, color, or spacing tokens;
+  TableView corner-radius, border, elevation, or color tokens;
+- **take spacing from a shared token, never a bare number.** WinUI ships no
+  spacing tokens, so [Spacing.xaml](../src/Themes/Spacing.xaml) defines them for
+  the table and for every app that uses it. A token names what the space is, such
+  as `ListItemMargin`, never where it is used, so one kind of space has one value
+  everywhere;
 - change a standard control template only when shared-column geometry requires
   it, and preserve the control's native rest, pointer-over, pressed, focused,
   selected, checked, disabled, input, and UI Automation behavior;
@@ -1130,8 +1135,10 @@ The header band's outer corners use the platform `ListViewItemCornerRadius` to
 match native row selection, including
 its hover and pressed content, so the shared header has one rounded outline
 without rounding each column separately.
-The band is inset four pixels on both sides to align with the native row
-selection background. This affects the header chrome and its clipping only;
+The band's margin (`ListHeaderMargin`) is the one WinUI gives every row's
+selection background, without the space above. The band so lines up with the
+selected rows, the gap below it equals the gap between them, and no strip of the
+surface shows above it. This affects the header chrome and its clipping only;
 column labels, resize boundaries and row cells retain their shared positions.
 The shared header template gives embedded checkboxes compact sizing around their
 native glyph and preserves their native states, focus and automation. A checkbox
@@ -2097,7 +2104,7 @@ itself MUST:
   the platform when those transient surfaces close;
 - use WinUI `ThemeResource`s and built-in controls so Light, Dark, user accent,
   and High Contrast update at runtime. It must not hard-code colors or define
-  TableView-specific brush, type, geometry, spacing, or token resources;
+  TableView-specific brush, type, or geometry resources;
 - meet at least 4.5:1 contrast for table-owned normal text and 3:1 for
   table-owned large text and required non-text information, including
   drag-destination, and availability cues, in every applicable state and
